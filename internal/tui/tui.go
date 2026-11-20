@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -90,6 +91,9 @@ type model struct {
 	pcursor       int               //
 	typing        bool              // typing a path in phPickDir
 	typed         string            //
+	frame         int               // spinner frame while phWorking
+	started       time.Time         // when the current job began
+	failed        bool              // the last result is an error
 }
 
 // ---- messages
@@ -182,7 +186,7 @@ func (m *model) pane() *pane {
 }
 
 func (m model) listHeight() int {
-	h := m.height - 6
+	h := m.height - m.headerLines() - 3 // header above; status, help and a spare line below
 	if h < 3 {
 		h = 3
 	}
@@ -219,8 +223,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.archives, m.leftovers = msg.list, msg.leftovers
 		m.acursor = 0
 		return m, nil
+	case tickMsg:
+		if m.phase == phWorking { // the loop ends by itself when the job does
+			m.frame++
+			return m, tick()
+		}
+		return m, nil
 	case doneMsg:
-		m.text, m.phase = msg.text, msg.next
+		m.text, m.phase, m.failed = msg.text, msg.next, msg.err != nil
 		if msg.err != nil {
 			m.text = strings.TrimSpace(msg.text + "\n\nERROR: " + msg.err.Error())
 			m.phase = phResult
@@ -260,8 +270,8 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case phConfirm:
 		switch s {
 		case "y", "Y":
-			m.phase, m.text = phWorking, "working…"
-			return m, m.apply()
+			m.phase, m.text, m.started = phWorking, "working…", time.Now()
+			return m, tea.Batch(m.apply(), tick())
 		case "n", "N", "esc", "q":
 			m.phase = phBrowse
 		}
@@ -425,7 +435,7 @@ func (m model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if e.Action != tea.MouseActionPress {
 			return m, nil
 		}
-		row := e.Y - 3 + p.offset // 3 header lines above the list
+		row := e.Y - m.headerLines() + p.offset
 		lines := p.tree.Lines()
 		if row >= 0 && row < len(lines) {
 			p.cursor = row
@@ -487,8 +497,8 @@ func (m model) planRestore() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	arch, dest, ov, pm, tg := m.archive.path, m.cfg.Dest, m.cfg.Overrides, m.cfg.PathMap, maps.Clone(m.targets)
-	m.phase, m.text = phWorking, "checking…"
-	return m, func() tea.Msg {
+	m.phase, m.text, m.started = phWorking, "checking…", time.Now()
+	return m, tea.Batch(tick(), func() tea.Msg {
 		var buf bytes.Buffer
 		_, err := restore.Run(restore.Options{Archive: arch, Sessions: keys, Targets: tg, SafetyDest: filepath.Join(dest, "pre-restore"), Overrides: ov, PathMap: pm, Log: &buf})
 		if err != nil {
@@ -496,7 +506,7 @@ func (m model) planRestore() (tea.Model, tea.Cmd) {
 		}
 		text := strings.Replace(buf.String(), "dry run: nothing changed. Re-run with --yes to apply.", "", 1)
 		return doneMsg{text: strings.TrimSpace(text) + "\n\nReplaced files are kept aside, never deleted.\nRestore these sessions? [y/n]", next: phConfirm}
-	}
+	})
 }
 
 func (m model) apply() tea.Cmd {
@@ -538,6 +548,10 @@ var (
 
 func (m model) View() string {
 	var b strings.Builder
+	banner := m.height >= bannerMinHeight
+	if banner {
+		b.WriteString(m.banner())
+	}
 	tabs := []string{" Back up ", " Restore "}
 	for i, t := range tabs {
 		if tab(i) == m.tab {
@@ -546,7 +560,11 @@ func (m model) View() string {
 			b.WriteString(stTabOff.Render(t))
 		}
 	}
-	b.WriteString("  " + stTitle.Render("SessionBridge") + stDim.Render(" — "+m.cfg.Dest) + "\n")
+	if banner {
+		b.WriteString("  " + stDim.Render(m.cfg.Dest) + "\n")
+	} else {
+		b.WriteString("  " + stTitle.Render("SessionBridge") + stDim.Render(" — "+m.cfg.Dest) + "\n")
+	}
 	b.WriteString(m.warnLine() + "\n\n")
 
 	switch {
@@ -555,7 +573,17 @@ func (m model) View() string {
 		if w < 40 {
 			w = 40
 		}
-		b.WriteString(stBox.Width(w).Render(m.text))
+		title, col, body := "? Confirm", "214", m.text
+		switch {
+		case m.phase == phWorking:
+			title, col, body = "Working", "110", m.working()
+		case m.phase == phResult && m.failed:
+			title, col = "✖ Failed", "203"
+		case m.phase == phResult:
+			title, col = "✔ Done", "78"
+		}
+		head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(col)).Render(title)
+		b.WriteString(stBox.BorderForeground(lipgloss.Color(col)).Width(w).Render(head + "\n\n" + body))
 		return b.String()
 	case m.phase == phDest:
 		b.WriteString(m.viewDest())
@@ -580,13 +608,13 @@ func (m model) warnLine() string {
 		return stDim.Render("choose an archive")
 	}
 	if len(m.running) == 0 {
-		return stDim.Render("all apps closed")
+		return stOK.Render("● all apps closed")
 	}
 	var names []string
 	for _, n := range sortedKeys(m.running) {
 		names = append(names, AppName(n))
 	}
-	return stWarn.Render("running: " + strings.Join(names, ", ") + " (backup is still safe; restore needs them closed)")
+	return stWarn.Render("● running: " + strings.Join(names, ", ") + " (backup is still safe; restore needs them closed)")
 }
 
 func (m model) viewTree() string {
@@ -594,18 +622,14 @@ func (m model) viewTree() string {
 	lines := p.tree.Lines()
 	if len(lines) == 0 {
 		if p.tree.Filter != "" {
-			return "  no sessions match the filter\n"
+			return emptyArt("no sessions match the filter", "esc clears it")
 		}
-		return "  no sessions found\n"
+		return emptyArt("no sessions found", "open an app once, then press r to rescan")
 	}
 	h := m.listHeight()
 	var b strings.Builder
 	for i := p.offset; i < len(lines) && i < p.offset+h; i++ {
-		row := m.renderLine(p.tree, lines[i])
-		if i == p.cursor {
-			row = stCursor.Render(row)
-		}
-		b.WriteString(row + "\n")
+		b.WriteString(m.renderLine(p.tree, lines[i], i == p.cursor) + "\n")
 	}
 	for i := len(lines) - p.offset; i < h; i++ {
 		b.WriteString("\n")
@@ -613,7 +637,8 @@ func (m model) viewTree() string {
 	return b.String()
 }
 
-func (m model) renderLine(t *Tree, l Line) string {
+// renderLine draws one row; the cursor row is plain text in reverse video, others are coloured.
+func (m model) renderLine(t *Tree, l Line, cur bool) string {
 	w := m.width
 	if w < 60 {
 		w = 60
@@ -626,7 +651,11 @@ func (m model) renderLine(t *Tree, l Line) string {
 		}
 		right := fmt.Sprintf("%3d  %9s", len(t.Visible(l.Group)), human(g.GroupSize()))
 		left := fmt.Sprintf("%s [%s] %s", arrow, t.State(l.Group), g.Label)
-		return stGroup.Render(pad(left, w-len(right)-1)) + " " + stDim.Render(right)
+		plain := pad(left, w-len(right)-1)
+		if cur {
+			return stCursor.Render(plain + " " + right)
+		}
+		return paintGroup(plain) + " " + stDim.Render(right)
 	}
 	it := g.Items[l.Item]
 	box := " "
@@ -639,12 +668,16 @@ func (m model) renderLine(t *Tree, l Line) string {
 	}
 	right := fmt.Sprintf("%s  %9s", it.Updated.Local().Format("2006-01-02 15:04"), human(it.Size))
 	left := fmt.Sprintf("    [%s] %s%s", box, it.Title, tag)
-	return pad(left, w-len(right)-1) + " " + stDim.Render(right)
+	plain := pad(left, w-len(right)-1)
+	if cur {
+		return stCursor.Render(plain + " " + right)
+	}
+	return paintBox(plain) + " " + stDim.Render(right)
 }
 
 func (m model) viewArchives() string {
 	if len(m.archives) == 0 {
-		return "  no archives in " + m.cfg.Dest + "\n"
+		return emptyArt("no archives yet in "+m.cfg.Dest, "press tab, select sessions, then b to back up")
 	}
 	var b strings.Builder
 	h := m.listHeight()
@@ -662,6 +695,10 @@ func (m model) viewArchives() string {
 		row := fmt.Sprintf("  %s  %-9s %4d sessions  %9s  %s/%s  %s", a.m.CreatedUTC.Local().Format("2006-01-02 15:04"), kind, a.sessions, human(a.size), a.m.Host, a.m.OS, rel)
 		if i == m.acursor {
 			row = stCursor.Render(pad(row, m.width-1))
+		} else if a.m.Partial {
+			row = strings.Replace(row, kind, appStyle("Antigravity").Render(kind), 1)
+		} else {
+			row = strings.Replace(row, kind, stOn.Render(kind), 1)
 		}
 		b.WriteString(row + "\n")
 	}
@@ -679,13 +716,13 @@ func (m model) footer() string {
 		status = stWarn.Render(m.status)
 	} else if m.tab == tabBackup && m.backup.tree != nil {
 		keys, size := m.backup.tree.Selected()
-		status = fmt.Sprintf("%d selected · %s", len(keys), human(size))
+		status = fmt.Sprintf("%s %d selected · %s of %s", meter(size, m.backup.tree.Total()), len(keys), human(size), human(m.backup.tree.Total()))
 		if m.backup.tree.Filter != "" {
 			status += "   filter: " + m.backup.tree.Filter
 		}
 	} else if m.tab == tabRestore && m.restore.tree != nil {
 		keys, size := m.restore.tree.Selected()
-		status = fmt.Sprintf("%d selected · %s", len(keys), human(size))
+		status = fmt.Sprintf("%s %d selected · %s of %s", meter(size, m.restore.tree.Total()), len(keys), human(size), human(m.restore.tree.Total()))
 	}
 	help := "space select · enter open/close · a all · / filter · b back up · r rescan · tab restore · q quit"
 	if m.tab == tabRestore {
@@ -702,7 +739,7 @@ func (m model) footer() string {
 			}
 		}
 	}
-	return status + "\n" + stHelp.Render(help)
+	return status + "\n" + helpChips(help)
 }
 
 // ---- helpers
