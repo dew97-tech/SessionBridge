@@ -353,6 +353,7 @@ func (m model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			p.tree.Filter = ""
 		} else if m.tab == tabRestore {
 			m.archive, m.phase, m.restore = nil, phPickArchive, pane{}
+			return m, nil // the pane has no tree now; clamp() below would dereference it
 		}
 	case "b":
 		if m.tab == tabBackup {
