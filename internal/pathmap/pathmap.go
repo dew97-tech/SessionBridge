@@ -132,7 +132,7 @@ func ProjectDir(cwd string) string {
 }
 
 func looksAbs(s string) bool {
-	return winAbs.MatchString(s) || (strings.HasPrefix(s, "/") && strings.Count(s, "/") >= 2 && !strings.Contains(s[:3], " "))
+	return winAbs.MatchString(s) || (len(s) >= 3 && strings.HasPrefix(s, "/") && strings.Count(s, "/") >= 2 && !strings.Contains(s[:3], " "))
 }
 
 func str(s, target string, rw Rewrite, unmapped *[]string) string {

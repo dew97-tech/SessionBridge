@@ -91,3 +91,10 @@ func TestJSONReportsUnmapped(t *testing.T) {
 		t.Fatalf("%s %v %v", out, unmapped, err)
 	}
 }
+
+func TestJSONDoubleSlashStringDoesNotPanic(t *testing.T) {
+	out, un, err := JSON([]byte(`{"a":"//","b":"/x"}`), "linux", Map{}.For("linux"))
+	if err != nil || len(un) != 0 || !strings.Contains(string(out), `"//"`) {
+		t.Fatalf("%s %v %v", out, un, err)
+	}
+}

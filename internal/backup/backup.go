@@ -218,6 +218,10 @@ func collectSessions(o Options, procs []proc.Process, procsUnknown bool, version
 			}
 			pe := entry(f.Profile)
 			ap := f.ArchivePath()
+			if err := archive.SafeRel(ap); err != nil {
+				pe.Skipped = append(pe.Skipped, archive.Skipped{Path: f.Root + "/" + f.Rel, Reason: err.Error()})
+				continue
+			}
 			if !seen[ap] {
 				fe, err := stageFile(f.Abs, filepath.Join(stage, filepath.FromSlash(ap)), f.Rel, r, pe.AppRunning, pe)
 				if err != nil {
@@ -340,6 +344,10 @@ func collectRoot(p profile.Profile, r profile.Root, dir, stage string, optional,
 			return nil
 		}
 		ap := p.Name + "/" + r.ID + "/" + rel
+		if err := archive.SafeRel(ap); err != nil { // reading the archive back would reject it
+			skipped = append(skipped, archive.Skipped{Path: r.ID + "/" + rel, Reason: err.Error()})
+			return nil
+		}
 		fe, err := stageFile(full, filepath.Join(stage, filepath.FromSlash(ap)), rel, r, live, pe)
 		if err != nil {
 			skipped = append(skipped, archive.Skipped{Path: r.ID + "/" + rel, Reason: err.Error()})

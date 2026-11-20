@@ -63,6 +63,19 @@ func TestRestoreDestinationPicker(t *testing.T) {
 	}
 }
 
+func TestEscFromRestoreListReturnsToArchives(t *testing.T) {
+	m := newModel(Config{Dest: t.TempDir()})
+	m.width, m.height = 120, 30
+	sess := archive.SessionEntry{Key: "claude-code:s1", Profile: "claude-code", Title: "x", Project: "p"}
+	m.archive = &archiveInfo{path: "x", m: &archive.Manifest{OS: runtime.GOOS, Sessions: []archive.SessionEntry{sess}}}
+	m.restore = pane{tree: NewTree([]Item{{Key: sess.Key, Profile: sess.Profile, Title: "x", Project: "p", Updated: time.Now()}})}
+	m.tab, m.phase = tabRestore, phBrowse
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc}) // used to panic: nil tree in clamp()
+	if got := next.(model); got.phase != phPickArchive || got.archive != nil {
+		t.Fatalf("phase %v archive %v", got.phase, got.archive)
+	}
+}
+
 func TestBannerSpinnerAndMouseOffset(t *testing.T) {
 	m := newModel(Config{Dest: "/x"})
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
