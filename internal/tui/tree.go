@@ -176,6 +176,15 @@ func (t *Tree) Selected() ([]string, int64) {
 	return keys, size
 }
 
+// Total sums the size of every session in the tree.
+func (t *Tree) Total() int64 {
+	var n int64
+	for _, g := range t.Groups {
+		n += g.GroupSize()
+	}
+	return n
+}
+
 // GroupSize sums a group's item sizes.
 func (g *Group) GroupSize() int64 {
 	var n int64
