@@ -1,0 +1,148 @@
+package restore
+
+import (
+	"database/sql"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"sessionbridge/internal/backup"
+	"sessionbridge/internal/catalog"
+	"sessionbridge/internal/sqlitesnap"
+)
+
+const summarySchema = `CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "",
+ preview text NOT NULL DEFAULT "", step_count integer NOT NULL DEFAULT 0, last_modified_time datetime NOT NULL,
+ workspace_uris text NOT NULL, last_user_input_time datetime NOT NULL, raw_summary blob, PRIMARY KEY (conversation_id))`
+
+func execDB(t *testing.T, p string, qs ...string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", sqlitesnap.URI(p, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range qs {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+func setupSessions(t *testing.T) env {
+	e := setup(t) // a.db, b.pb, brain/a, claude-code s1 (see restore_test.go)
+	sdb := filepath.Join(e.ag, "conversation_summaries.db")
+	os.Remove(sdb)
+	execDB(t, sdb, "PRAGMA journal_mode=WAL", summarySchema,
+		`INSERT INTO conversation_summaries VALUES ('a','Alpha conversation','',12,'2026-11-15 10:00:00.123+00:00','["file:///g%3A/Office%20Work/JB%20Site"]','2026-11-15 10:00:00.123+00:00',x'0a0b')`,
+		`INSERT INTO conversation_summaries VALUES ('b','Beta','',3,'2026-11-01 10:00:00+00:00','[]','2026-11-01 10:00:00+00:00',NULL)`)
+	write(t, filepath.Join(e.ag, "annotations", "a.pbtxt"), "note")
+	write(t, filepath.Join(e.cc, "projects", "C--", "s1.jsonl"), `{"type":"custom-title","customTitle":"First task","sessionId":"s1"}`+"\n"+`{"type":"user","cwd":"C:\\work\\proj","message":{"content":"hi"}}`+"\n")
+	write(t, filepath.Join(e.cc, "projects", "C--", "s2.jsonl"), `{"type":"user","cwd":"C:\\work\\proj","message":{"content":"second one"}}`+"\n")
+	return e
+}
+
+func TestCatalogBackupRestoreSelectedSessions(t *testing.T) {
+	e := setupSessions(t)
+
+	ss, err := catalog.Scan(catalog.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	titles := map[string]string{}
+	for _, s := range ss {
+		titles[s.Key] = s.Title + " | " + s.Project
+	}
+	for key, want := range map[string]string{
+		"antigravity:a": "Alpha conversation | JB Site", "antigravity:b": "Beta | (no workspace)",
+		"claude-code:s1": "First task | proj", "claude-code:s2": "second one | proj",
+	} {
+		if titles[key] != want {
+			t.Errorf("%s = %q, want %q (all: %v)", key, titles[key], want, titles)
+		}
+	}
+
+	arch, m, err := backup.Run(backup.Options{Sessions: []string{"antigravity:a", "claude-code:s1"}, Dest: e.dest, Procs: noProcs, Versions: noVersions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, f := range m.Files {
+		paths = append(paths, f.Path)
+	}
+	sort.Strings(paths)
+	want := []string{"antigravity/data/annotations/a.pbtxt", "antigravity/data/brain/a/x.md", "antigravity/data/conversations/a.db", "claude-code/home/projects/C--/s1.jsonl"}
+	if !m.Partial || len(m.Sessions) != 2 || strings.Join(paths, ",") != strings.Join(want, ",") {
+		t.Fatalf("partial archive wrong: partial=%v sessions=%d files=%v", m.Partial, len(m.Sessions), paths)
+	}
+
+	// Damage/diverge the live state.
+	os.Remove(filepath.Join(e.ag, "conversations", "a.db"))
+	os.RemoveAll(filepath.Join(e.ag, "brain", "a"))
+	sdb := filepath.Join(e.ag, "conversation_summaries.db")
+	execDB(t, sdb, "DELETE FROM conversation_summaries WHERE conversation_id='a'")
+	s1 := filepath.Join(e.cc, "projects", "C--", "s1.jsonl")
+	write(t, s1, "{\"type\":\"user\",\"message\":{\"content\":\"overwritten\"}}\n")
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	os.Chtimes(s1, old, old) // live older than archive -> replaced
+	ann := filepath.Join(e.ag, "annotations", "a.pbtxt")
+	write(t, ann, "edited after backup")
+	newer := time.Now().Add(time.Hour)
+	os.Chtimes(ann, newer, newer) // live newer than archive -> kept
+	write(t, filepath.Join(e.cc, "projects", "C--", "s3.jsonl"), "{}\n")
+
+	res, err := Run(Options{Archive: arch, Yes: true, SafetyDest: filepath.Join(e.dest, "pre"), Procs: noProcs, Versions: noVersions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := dbVal(t, filepath.Join(e.ag, "conversations", "a.db")); v != "original" {
+		t.Errorf("a.db = %q", v)
+	}
+	if read(t, filepath.Join(e.ag, "brain", "a", "x.md")) != "artifact" {
+		t.Error("brain/a not restored")
+	}
+	if !strings.Contains(read(t, s1), "First task") {
+		t.Error("older live s1 not replaced")
+	}
+	if read(t, ann) != "edited after backup" {
+		t.Error("newer live annotation was overwritten")
+	}
+	kept := 0
+	for _, rp := range res.Plan {
+		kept += len(rp.Kept)
+	}
+	if kept != 1 {
+		t.Errorf("plan kept %d files, want 1", kept)
+	}
+	for _, p := range []string{filepath.Join(e.cc, "projects", "C--", "s2.jsonl"), filepath.Join(e.cc, "projects", "C--", "s3.jsonl"), filepath.Join(e.ag, "conversations", "b.pb")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("unselected session disturbed: %s", p)
+		}
+	}
+	rows, err := sqlitesnap.ReadRows(sdb, "conversation_summaries", "conversation_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok := rows["a"]
+	if !ok || a["title"].V != "Alpha conversation" || a["last_modified_time"].V != "2026-11-15 10:00:00.123+00:00" || a["step_count"].V != "12" || a["raw_summary"].V != "Cgs=" {
+		t.Errorf("index row not restored exactly: %+v", a)
+	}
+	if _, ok := rows["b"]; !ok {
+		t.Error("other index row lost")
+	}
+	if len(res.Quarantine) == 0 {
+		t.Error("no quarantine recorded")
+	}
+
+	// Full backups carry a session index too.
+	_, full, err := backup.Run(backup.Options{Profiles: []string{"antigravity", "claude-code"}, Dest: e.dest, Procs: noProcs, Versions: noVersions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Sessions) < 5 { // a, b, s1, s2, s3
+		t.Errorf("full archive session index has %d entries", len(full.Sessions))
+	}
+}

@@ -1,0 +1,7 @@
+{
+  "_comment": "Longest prefix wins. Edit the linux side to match your Omarchy layout before importing.",
+  "mappings": [
+    { "windows": "G:\\Office Work Kandari", "linux": "/home/david/Documents/office-works" },
+    { "windows": "C:\\Users\\DEW", "linux": "/home/david" }
+  ]
+}

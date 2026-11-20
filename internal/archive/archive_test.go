@@ -1,0 +1,72 @@
+package archive
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func stage(t *testing.T, files map[string]string) (string, *Manifest) {
+	t.Helper()
+	dir := t.TempDir()
+	m := &Manifest{Format: Format, CreatedUTC: time.Now().UTC(), OS: "test"}
+	for p, body := range files {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		os.MkdirAll(filepath.Dir(full), 0o755)
+		os.WriteFile(full, []byte(body), 0o644)
+		n, h, _ := HashFile(full)
+		m.Files = append(m.Files, FileEntry{Path: p, Size: n, SHA256: h, Kind: KindFile, ModTime: time.Unix(1700000000, 0)})
+	}
+	return dir, m
+}
+
+func TestRoundTrip(t *testing.T) {
+	dir, m := stage(t, map[string]string{"antigravity/data/brain/a b/x.md": "hello", "claude-code/home/history.jsonl": "{}\n"})
+	out := filepath.Join(t.TempDir(), "b"+Ext)
+	if err := Write(out, dir, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(SidecarPath(out)); err != nil {
+		t.Fatal("sidecar manifest missing")
+	}
+	if _, err := os.Stat(out + ".partial"); err == nil {
+		t.Fatal("partial file left behind")
+	}
+	dst := t.TempDir()
+	got, err := Extract(out, dst, func(f FileEntry) bool { return strings.HasPrefix(f.Path, "antigravity/") })
+	if err != nil || len(got.Files) != 2 {
+		t.Fatalf("extract: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(dst, "antigravity", "data", "brain", "a b", "x.md"))
+	if err != nil || string(b) != "hello" {
+		t.Fatalf("content: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "claude-code")); err == nil {
+		t.Fatal("unselected file was extracted")
+	}
+}
+
+func TestTamperDetected(t *testing.T) {
+	dir, m := stage(t, map[string]string{"p/r/f.txt": "original"})
+	m.Files[0].SHA256 = strings.Repeat("0", 64)
+	out := filepath.Join(t.TempDir(), "b"+Ext)
+	if err := Write(out, dir, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(out); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("want checksum mismatch, got %v", err)
+	}
+}
+
+func TestSafeRel(t *testing.T) {
+	for _, bad := range []string{"../x", "a/../../x", "/etc/passwd", `C:\x`, "C:/x", `a\b`, "a//b", ""} {
+		if SafeRel(bad) == nil {
+			t.Errorf("SafeRel(%q) accepted", bad)
+		}
+	}
+	if err := SafeRel("antigravity/data/brain/x"); err != nil {
+		t.Error(err)
+	}
+}
