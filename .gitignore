@@ -1,0 +1,6 @@
+/dist/
+# Phase 0 outputs contain private conversation data
+/phase0/out/
+__pycache__/
+*.tar.zst
+*.manifest.json

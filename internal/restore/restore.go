@@ -1,0 +1,805 @@
+// Package restore applies an archive to this machine.
+//
+// Whole profiles (same OS only): a clean restore, where the selected files of each root become
+// exactly the archive's, after a full safety backup. Selected sessions (either OS): only those
+// sessions are added or updated, newer live copies are kept, and each session can be sent to
+// a project folder of the user's choosing. In both modes nothing is deleted: replaced files
+// are moved to a quarantine folder next to the app's data.
+package restore
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"sessionbridge/internal/archive"
+	"sessionbridge/internal/backup"
+	"sessionbridge/internal/match"
+	"sessionbridge/internal/pathmap"
+	"sessionbridge/internal/proc"
+	"sessionbridge/internal/profile"
+	"sessionbridge/internal/redact"
+	"sessionbridge/internal/sqlitesnap"
+)
+
+// Options control a restore.
+type Options struct {
+	Archive    string
+	Profiles   []string          // subset of the archive's profiles; empty = all
+	Sessions   []string          // session keys: restore only these (add/update, never remove others)
+	Targets    map[string]string // session key -> project folder on this machine (overrides PathMap)
+	PathMap    pathmap.Map
+	Yes        bool   // false = print plan only
+	SafetyDest string // where the pre-restore safety backup and journal go
+	Overrides  map[string]string
+	Procs      proc.Lister
+	Versions   func([]proc.Process) map[string]string
+	Now        func() time.Time
+	Log        io.Writer
+}
+
+// KeptFile is a live file left alone because it is newer than the archived copy.
+type KeptFile struct{ Rel, Reason string }
+
+// RootPlan is what will happen to one root.
+type RootPlan struct {
+	Profile  string
+	RootID   string
+	Dir      string
+	Root     profile.Root
+	Add      []string                   // in archive, not on disk
+	Replace  []string                   // in both
+	Remove   []string                   // on disk (selected), not in archive -> quarantined
+	Kept     []KeptFile                 // session mode: newer live copy kept
+	Dest     map[string]string          // archive rel -> target rel when they differ (project folder moved)
+	Rewrite  map[string]pathmap.Rewrite // archive rel -> path rewrite for its contents
+	Kinds    map[string]string
+	Creating bool
+}
+
+// Result of an applied restore.
+type Result struct {
+	Plan         []RootPlan
+	SafetyBackup string
+	Quarantine   []string
+	Journal      string
+}
+
+func (rp RootPlan) target(rel string) string {
+	if d, ok := rp.Dest[rel]; ok {
+		return d
+	}
+	return rel
+}
+
+// hostOS is the OS restores write for; a var so tests can simulate the other OS.
+var hostOS = runtime.GOOS
+
+// QuarantinePrefix names the folders that hold replaced files, next to each app's data.
+const QuarantinePrefix = ".sessionbridge-prerestore-"
+
+type move struct{ From, To string }
+
+// Run plans and (with Yes) applies a restore.
+func Run(o Options) (*Result, error) {
+	if o.Procs == nil {
+		o.Procs = proc.List
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = io.Discard
+	}
+	m, err := archive.ReadManifest(o.Archive)
+	if err != nil {
+		return nil, err
+	}
+	sessionMode := len(o.Sessions) > 0 || m.Partial
+	cross := m.OS != hostOS
+	if cross && !sessionMode {
+		return nil, fmt.Errorf("archive is from %s: across OSes only selected sessions can be restored (--session or the UI)", m.OS)
+	}
+	var chosen []archive.SessionEntry
+	var entries []archive.ProfileEntry
+	if sessionMode {
+		if chosen, err = selectSessions(m, o.Sessions); err != nil {
+			return nil, err
+		}
+		used := map[string]bool{}
+		for _, s := range chosen {
+			for _, f := range s.Files {
+				used[strings.SplitN(f, "/", 2)[0]] = true
+			}
+		}
+		for _, pe := range m.Profiles {
+			if used[pe.Name] {
+				entries = append(entries, pe)
+			}
+		}
+	} else if entries, err = selectEntries(m, o.Profiles); err != nil {
+		return nil, err
+	}
+
+	checkClosed := func() error {
+		procs, err := o.Procs()
+		if err != nil {
+			return fmt.Errorf("cannot verify apps are closed: %w", err)
+		}
+		var busy []string
+		for _, pe := range entries {
+			p, _ := profile.Get(pe.Name)
+			for _, b := range profile.BusyProcs(p, procs) {
+				busy = append(busy, pe.Name+": "+b)
+			}
+		}
+		if len(busy) > 0 {
+			return fmt.Errorf("close these apps before restoring:\n  %s", strings.Join(busy, "\n  "))
+		}
+		return nil
+	}
+	if err := checkClosed(); err != nil {
+		return nil, err
+	}
+
+	var plans []RootPlan
+	var rewrites map[string]pathmap.Rewrite // session key -> rewrite
+	if sessionMode {
+		if cross {
+			fmt.Fprintf(o.Log, "archive is from %s: paths rewritten for %s\n", m.OS, hostOS)
+		}
+		plans, rewrites, err = buildSessionPlan(m, entries, chosen, o, cross)
+		fmt.Fprintf(o.Log, "restoring %d selected sessions (other sessions are not touched)\n", len(chosen))
+	} else {
+		plans, err = buildPlan(m, entries, o.Overrides)
+	}
+	if err != nil {
+		return nil, err
+	}
+	printPlan(o.Log, m, plans)
+	res := &Result{Plan: plans}
+	if !o.Yes {
+		fmt.Fprintln(o.Log, "\ndry run: nothing changed. Re-run with --yes to apply.")
+		return res, nil
+	}
+
+	// 1. Whole-profile restores replace everything selectable: back it all up first.
+	// Session restores touch few files; each one they replace is kept in quarantine instead.
+	if !sessionMode {
+		var names []string
+		for _, pe := range entries {
+			names = append(names, pe.Name)
+		}
+		safety, _, err := backup.Run(backup.Options{Profiles: names, Dest: o.SafetyDest, Label: "pre-restore", Optional: true,
+			Overrides: o.Overrides, Procs: o.Procs, Versions: o.Versions, Now: o.Now, Log: io.Discard})
+		switch {
+		case err == nil:
+			res.SafetyBackup = safety
+			fmt.Fprintf(o.Log, "safety backup: %s\n", safety)
+		case strings.HasPrefix(err.Error(), "nothing to back up"):
+			fmt.Fprintln(o.Log, "safety backup: target has no existing data")
+		default:
+			return nil, fmt.Errorf("safety backup failed, nothing changed: %w", err)
+		}
+	}
+
+	// 2. Extract + verify every checksum into staging beside the first root (same volume).
+	ts := o.Now().UTC().Format("20060102T150405Z")
+	staging := filepath.Join(filepath.Dir(plans[0].Dir), ".sessionbridge-restore-"+ts)
+	defer os.RemoveAll(staging)
+	want := map[string]bool{}
+	for _, rp := range plans {
+		for _, rel := range append(append([]string{}, rp.Add...), rp.Replace...) {
+			want[rp.Profile+"/"+rp.RootID+"/"+rel] = true
+		}
+	}
+	if _, err := archive.Extract(o.Archive, staging, func(f archive.FileEntry) bool { return want[f.Path] }); err != nil {
+		return nil, fmt.Errorf("archive verification failed, nothing changed: %w", err)
+	}
+
+	// 3. Put this machine's secrets back into redacted files and rewrite paths, before going live.
+	for _, rp := range plans {
+		for _, rel := range append(append([]string{}, rp.Add...), rp.Replace...) {
+			staged := filepath.Join(staging, rp.Profile, rp.RootID, filepath.FromSlash(rel))
+			live := filepath.Join(rp.Dir, filepath.FromSlash(rp.target(rel)))
+			if err := unredact(rp, rel, staged, live); err != nil {
+				return nil, fmt.Errorf("%s: %w (nothing changed)", rel, err)
+			}
+			if rw := rp.Rewrite[rel]; rw != nil {
+				if err := rewritePaths(rp, rel, staged, rw, o.Log); err != nil {
+					return nil, fmt.Errorf("%s: rewrite paths: %w (nothing changed)", rel, err)
+				}
+			}
+		}
+	}
+
+	// The steps above can take minutes: make sure nobody reopened an app meanwhile.
+	if err := checkClosed(); err != nil {
+		return nil, fmt.Errorf("%w (nothing changed)", err)
+	}
+
+	// 4. Swap. Every move is journaled; on failure the moves are undone in reverse.
+	var moves []move
+	undo := func() {
+		for i := len(moves) - 1; i >= 0; i-- {
+			if err := moveFile(moves[i].To, moves[i].From); err != nil {
+				fmt.Fprintf(o.Log, "UNDO FAILED %s -> %s: %v\n", moves[i].To, moves[i].From, err)
+			}
+		}
+	}
+	do := func(from, to string) error {
+		if err := moveFile(from, to); err != nil {
+			return err
+		}
+		moves = append(moves, move{from, to})
+		return nil
+	}
+	quarantines := map[string]bool{}
+	for _, rp := range plans {
+		q := filepath.Join(filepath.Dir(rp.Dir), QuarantinePrefix+ts, rp.Profile+"-"+rp.RootID)
+		for _, rel := range append(append([]string{}, rp.Replace...), rp.Remove...) {
+			if err := quarantine(do, rp.Dir, q, rp.target(rel), true); err != nil {
+				undo()
+				return nil, fmt.Errorf("quarantine %s: %w (rolled back)", rel, err)
+			}
+			quarantines[q] = true
+		}
+		for _, rel := range append(append([]string{}, rp.Add...), rp.Replace...) {
+			// orphaned SQLite sidecars next to a file being placed would corrupt it
+			if err := quarantine(do, rp.Dir, q, rp.target(rel), false); err != nil {
+				undo()
+				return nil, fmt.Errorf("quarantine sidecars of %s: %w (rolled back)", rel, err)
+			}
+			from := filepath.Join(staging, rp.Profile, rp.RootID, filepath.FromSlash(rel))
+			if err := do(from, filepath.Join(rp.Dir, filepath.FromSlash(rp.target(rel)))); err != nil {
+				undo()
+				return nil, fmt.Errorf("place %s: %w (rolled back)", rel, err)
+			}
+		}
+	}
+	// 5. Session mode: put each restored Antigravity conversation back into its index.
+	if sessionMode {
+		n, err := upsertSummaries(plans, chosen, rewrites, ts, quarantines, o.Log)
+		if err != nil {
+			undo()
+			return nil, fmt.Errorf("update conversation index: %w (files rolled back)", err)
+		}
+		if n > 0 {
+			fmt.Fprintf(o.Log, "conversation index: %d rows written (search index is rebuilt by the app on start)\n", n)
+		}
+	}
+	for q := range quarantines {
+		res.Quarantine = append(res.Quarantine, q)
+	}
+	sort.Strings(res.Quarantine)
+
+	jpath := filepath.Join(o.SafetyDest, "restore-"+ts+".journal.json")
+	j, _ := json.MarshalIndent(map[string]any{"archive": o.Archive, "safety_backup": res.SafetyBackup, "quarantine": res.Quarantine, "moves": moves}, "", "  ")
+	if err := os.MkdirAll(o.SafetyDest, 0o755); err == nil && os.WriteFile(jpath, j, 0o644) == nil {
+		res.Journal = jpath
+	}
+	n := 0
+	for _, rp := range plans {
+		n += len(rp.Add) + len(rp.Replace)
+	}
+	fmt.Fprintf(o.Log, "restored %d files. Replaced files kept in:\n  %s\njournal: %s\n", n, strings.Join(res.Quarantine, "\n  "), res.Journal)
+	return res, nil
+}
+
+func selectEntries(m *archive.Manifest, names []string) ([]archive.ProfileEntry, error) {
+	if len(names) == 0 {
+		return m.Profiles, nil
+	}
+	var out []archive.ProfileEntry
+	for _, n := range names {
+		found := false
+		for _, pe := range m.Profiles {
+			if pe.Name == n {
+				out, found = append(out, pe), true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("profile %q is not in this archive", n)
+		}
+	}
+	return out, nil
+}
+
+// fallbackDir is used when an app's data folder is not found on this machine. The archive's
+// recorded path is trusted only on the same OS and only inside the user's home folder.
+func fallbackDir(recorded string, cross bool) (string, error) {
+	if cross {
+		return "", errors.New("the app's data folder was not found on this machine: open the app once, then retry")
+	}
+	home, _ := os.UserHomeDir()
+	rel, err := filepath.Rel(home, recorded)
+	if err != nil || !filepath.IsAbs(recorded) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("refusing to restore into %s: outside your home folder", recorded)
+	}
+	return recorded, nil
+}
+
+func rootFor(name, id string) (profile.Profile, profile.Root, error) {
+	p, ok := profile.Get(name)
+	if !ok {
+		return p, profile.Root{}, fmt.Errorf("archive profile %q unknown to this version", name)
+	}
+	for _, r := range p.Roots {
+		if r.ID == id {
+			return p, r, nil
+		}
+	}
+	return p, profile.Root{}, fmt.Errorf("%s: root %q unknown to this version", name, id)
+}
+
+func buildPlan(m *archive.Manifest, entries []archive.ProfileEntry, overrides map[string]string) ([]RootPlan, error) {
+	var plans []RootPlan
+	for _, pe := range entries {
+		skipped := map[string]bool{}
+		for _, s := range pe.Skipped {
+			skipped[s.Path] = true
+		}
+		for _, re := range pe.Roots {
+			p, r, err := rootFor(pe.Name, re.ID)
+			if err != nil {
+				return nil, err
+			}
+			rp := RootPlan{Profile: pe.Name, RootID: re.ID, Root: r, Kinds: map[string]string{}}
+			if rp.Dir = profile.Resolve(p, r, overrides); rp.Dir == "" {
+				if rp.Dir, err = fallbackDir(re.Path, false); err != nil {
+					return nil, fmt.Errorf("%s: %w", pe.Name, err)
+				}
+				rp.Creating = true
+			}
+			archived := map[string]bool{}
+			prefix := pe.Name + "/" + re.ID + "/"
+			for _, f := range m.Files {
+				if strings.HasPrefix(f.Path, prefix) {
+					rel := strings.TrimPrefix(f.Path, prefix)
+					archived[rel] = true
+					rp.Kinds[rel] = f.Kind
+				}
+			}
+			var current []string
+			if _, err := os.Stat(rp.Dir); err == nil {
+				if current, err = backup.Managed(r, rp.Dir, pe.Optional); err != nil {
+					return nil, err
+				}
+			}
+			onDisk := map[string]bool{}
+			for _, rel := range current {
+				onDisk[rel] = true
+				switch {
+				case archived[rel]:
+					rp.Replace = append(rp.Replace, rel)
+				case skipped[re.ID+"/"+rel], pe.AppRunning && match.Any(r.LevelDB, rel):
+					// deliberately absent from the archive: leave the live copy alone
+				default:
+					rp.Remove = append(rp.Remove, rel)
+				}
+			}
+			for rel := range archived {
+				if !onDisk[rel] {
+					rp.Add = append(rp.Add, rel)
+				}
+			}
+			sort.Strings(rp.Add)
+			plans = append(plans, rp)
+		}
+	}
+	if len(plans) == 0 {
+		return nil, errors.New("nothing to restore")
+	}
+	return plans, nil
+}
+
+func selectSessions(m *archive.Manifest, keys []string) ([]archive.SessionEntry, error) {
+	if len(keys) == 0 {
+		if len(m.Sessions) == 0 {
+			return nil, errors.New("archive has no session index")
+		}
+		return m.Sessions, nil
+	}
+	byKey := map[string]archive.SessionEntry{}
+	for _, s := range m.Sessions {
+		byKey[s.Key] = s
+	}
+	var out []archive.SessionEntry
+	for _, k := range keys {
+		s, ok := byKey[k]
+		if !ok {
+			return nil, fmt.Errorf("session %q is not in this archive", k)
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+// DefaultTarget is the project folder a session goes to when the user does not pick one:
+// its own folder on the same OS, else the pathmap's mapping. ok=false: nothing known.
+func DefaultTarget(s archive.SessionEntry, archiveOS string, pm pathmap.Map) (string, bool) {
+	if s.ProjectPath == "" {
+		return "", false
+	}
+	if archiveOS == hostOS {
+		return s.ProjectPath, true
+	}
+	return pm.Path(s.ProjectPath, hostOS)
+}
+
+// sessionRewrite returns how paths inside a session are rewritten: to the chosen target
+// folder, else through the pathmap across OSes, else not at all (nil).
+func sessionRewrite(s archive.SessionEntry, o Options, cross bool) pathmap.Rewrite {
+	next := o.PathMap.For(hostOS) // native paths pass; foreign unmapped paths are reported
+	if to := o.Targets[s.Key]; to != "" && s.ProjectPath != "" {
+		return pathmap.Relocate(s.ProjectPath, to, hostOS, next)
+	}
+	if cross {
+		return next
+	}
+	return nil
+}
+
+// buildSessionPlan adds or replaces exactly the selected sessions' files; nothing is removed.
+func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chosen []archive.SessionEntry, o Options, cross bool) ([]RootPlan, map[string]pathmap.Rewrite, error) {
+	kinds := map[string]string{}
+	archivedFiles := map[string]archive.FileEntry{}
+	for _, f := range m.Files {
+		kinds[f.Path] = f.Kind
+		archivedFiles[f.Path] = f
+	}
+	idx := map[string]int{}
+	var plans []RootPlan
+	rewrites := map[string]pathmap.Rewrite{}
+	seen := map[string]bool{}
+	for _, s := range chosen {
+		rw := sessionRewrite(s, o, cross)
+		rewrites[s.Key] = rw
+		oldDir, newDir, err := projectDirs(s, rw, o.Log)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, ap := range s.Files {
+			if seen[ap] {
+				continue
+			}
+			seen[ap] = true
+			if err := archive.SafeRel(ap); err != nil {
+				return nil, nil, err
+			}
+			parts := strings.SplitN(ap, "/", 3)
+			if len(parts) != 3 {
+				return nil, nil, fmt.Errorf("bad archive path %q", ap)
+			}
+			key := parts[0] + "/" + parts[1]
+			i, ok := idx[key]
+			if !ok {
+				p, r, err := rootFor(parts[0], parts[1])
+				if err != nil {
+					return nil, nil, err
+				}
+				rp := RootPlan{Profile: parts[0], RootID: parts[1], Root: r, Kinds: map[string]string{}, Dest: map[string]string{}, Rewrite: map[string]pathmap.Rewrite{}}
+				if rp.Dir = profile.Resolve(p, r, o.Overrides); rp.Dir == "" {
+					recorded := ""
+					for _, pe := range entries {
+						for _, re := range pe.Roots {
+							if pe.Name == parts[0] && re.ID == parts[1] {
+								recorded = re.Path
+							}
+						}
+					}
+					if rp.Dir, err = fallbackDir(recorded, cross); err != nil {
+						return nil, nil, fmt.Errorf("%s: %w", parts[0], err)
+					}
+					rp.Creating = true
+				}
+				plans = append(plans, rp)
+				i = len(plans) - 1
+				idx[key] = i
+			}
+			rel := parts[2]
+			plans[i].Kinds[rel] = kinds[ap]
+			if rw != nil {
+				plans[i].Rewrite[rel] = rw
+			}
+			if parts[0] == "claude-code" && oldDir != newDir && strings.HasPrefix(rel, "projects/"+oldDir+"/") {
+				plans[i].Dest[rel] = "projects/" + newDir + "/" + strings.TrimPrefix(rel, "projects/"+oldDir+"/")
+			}
+			live := filepath.Join(plans[i].Dir, filepath.FromSlash(plans[i].target(rel)))
+			if _, err := os.Stat(live); err == nil {
+				if ok, reason := shouldReplace(live, archivedFiles[ap]); ok {
+					plans[i].Replace = append(plans[i].Replace, rel)
+				} else {
+					plans[i].Kept = append(plans[i].Kept, KeptFile{rel, reason})
+				}
+			} else {
+				plans[i].Add = append(plans[i].Add, rel)
+			}
+		}
+	}
+	if len(plans) == 0 {
+		return nil, nil, errors.New("selected sessions contain no files")
+	}
+	return plans, rewrites, nil
+}
+
+// projectDirs returns a Claude Code session's archived project folder and the folder Claude
+// Code expects for its rewritten cwd (equal when nothing moves).
+func projectDirs(s archive.SessionEntry, rw pathmap.Rewrite, log io.Writer) (string, string, error) {
+	var old string
+	for _, f := range s.Files {
+		if rest, ok := strings.CutPrefix(f, "claude-code/home/projects/"); ok {
+			old = strings.SplitN(rest, "/", 2)[0]
+			break
+		}
+	}
+	if old == "" || rw == nil || s.ProjectPath == "" {
+		return old, old, nil
+	}
+	mapped, ok := rw(s.ProjectPath)
+	if !ok {
+		return "", "", fmt.Errorf("session %q: no folder on this machine for %s; choose one (Restore tab or --to) or add a pathmap entry", s.Title, s.ProjectPath)
+	}
+	if st, err := os.Stat(mapped); err != nil || !st.IsDir() {
+		fmt.Fprintf(log, "WARN %q: project folder %s does not exist here\n", s.Title, mapped)
+	}
+	return old, pathmap.ProjectDir(mapped), nil
+}
+
+// rewritePaths converts paths inside a staged file: Claude Code transcripts (top-level cwd
+// keys only) and Code-tab session JSON (every whole-string path).
+func rewritePaths(rp RootPlan, rel, staged string, rw pathmap.Rewrite, log io.Writer) error {
+	var out []byte
+	var unmapped []string
+	data, err := os.ReadFile(staged)
+	if err != nil {
+		return err
+	}
+	switch {
+	case rp.Profile == "claude-code" && strings.HasSuffix(rel, ".jsonl"):
+		out, unmapped = pathmap.Transcript(data, hostOS, rw)
+	case rp.Profile == "claude-desktop" && strings.HasSuffix(rel, ".json"):
+		if out, unmapped, err = pathmap.JSON(data, hostOS, rw); err != nil {
+			return err
+		}
+	default:
+		return nil // conversation DBs/protobufs keep their bytes (see PHASE0.md Q2/Q3)
+	}
+	if len(unmapped) > 0 {
+		fmt.Fprintf(log, "WARN %s: %d paths have no mapping, left as-is (e.g. %s)\n", rel, len(unmapped), unmapped[0])
+	}
+	return os.WriteFile(staged, out, 0o644)
+}
+
+// shouldReplace decides whether the archived copy may overwrite the live file at livePath.
+// false keeps the live file; the plan shows the reason.
+func shouldReplace(livePath string, archived archive.FileEntry) (bool, string) {
+	st, err := os.Stat(livePath)
+	if err != nil {
+		return true, ""
+	}
+	mod := st.ModTime()
+	// WAL databases write new data to <db>-wal first; the .db's own time lags behind.
+	if w, err := os.Stat(livePath + "-wal"); err == nil && w.ModTime().After(mod) {
+		mod = w.ModTime()
+	}
+	// 2s tolerance: FAT/exFAT and some sync tools round mtimes.
+	if mod.After(archived.ModTime.Add(2 * time.Second)) {
+		return false, "live copy is newer"
+	}
+	return true, ""
+}
+
+// upsertSummaries writes archived index rows into each Antigravity root's
+// conversation_summaries.db in one transaction per DB, after snapshotting that DB into the
+// quarantine folder. Sessions whose conversation file was kept (newer live copy) keep their
+// live row too.
+func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites map[string]pathmap.Rewrite, ts string, quarantines map[string]bool, log io.Writer) (int, error) {
+	dirs := map[string]string{}
+	kept := map[string]bool{}
+	for _, rp := range plans {
+		if rp.RootID == "data" {
+			dirs[rp.Profile] = rp.Dir
+		}
+		for _, k := range rp.Kept {
+			kept[rp.Profile+"/"+rp.RootID+"/"+k.Rel] = true
+		}
+	}
+	rows := map[string][]sqlitesnap.Row{} // db path -> rows
+	var order []string
+	for _, s := range chosen {
+		dir, ok := dirs[s.Profile]
+		if !ok || len(s.SummaryRow) == 0 {
+			continue
+		}
+		keptConv := false
+		for _, f := range s.Files {
+			if kept[f] && strings.Contains(f, "/conversations/") {
+				keptConv = true
+			}
+		}
+		if keptConv {
+			continue
+		}
+		db := filepath.Join(dir, "conversation_summaries.db")
+		if !sqlitesnap.IsSQLite(db) {
+			continue // app has never created its index here; it will discover the files itself
+		}
+		row := s.SummaryRow
+		if v, ok := row["workspace_uris"]; ok && rewrites[s.Key] != nil {
+			var uris []string
+			if json.Unmarshal([]byte(v.V), &uris) == nil {
+				for i, u := range uris {
+					if m, ok := pathmap.URI(u, hostOS, rewrites[s.Key]); ok {
+						uris[i] = m
+					} else {
+						fmt.Fprintf(log, "WARN %q: workspace %s has no mapping, left as-is\n", s.Title, u)
+					}
+				}
+				b, _ := json.Marshal(uris)
+				row = maps.Clone(row)
+				row["workspace_uris"] = sqlitesnap.Value{T: "s", V: string(b)}
+			}
+		}
+		if _, seen := rows[db]; !seen {
+			order = append(order, db)
+		}
+		rows[db] = append(rows[db], row)
+	}
+	n := 0
+	// shortcut: one transaction per DB; a failure in the 2nd DB leaves the 1st written. Only
+	// matters when one restore spans two Antigravity variants; upgrade if that becomes common.
+	for _, db := range order {
+		q := filepath.Join(filepath.Dir(filepath.Dir(db)), QuarantinePrefix+ts, filepath.Base(filepath.Dir(db))+"-index")
+		if err := os.MkdirAll(q, 0o755); err != nil {
+			return n, err
+		}
+		if _, err := sqlitesnap.Snapshot(db, filepath.Join(q, "conversation_summaries.db.before-restore"), false); err != nil {
+			return n, err
+		}
+		quarantines[q] = true
+		if err := sqlitesnap.UpsertRows(db, "conversation_summaries", rows[db]); err != nil {
+			return n, err
+		}
+		n += len(rows[db])
+	}
+	return n, nil
+}
+
+func printPlan(w io.Writer, m *archive.Manifest, plans []RootPlan) {
+	fmt.Fprintf(w, "archive: %s  %s/%s  created %s\n", m.Host, m.OS, m.Arch, m.CreatedUTC.Format(time.RFC3339))
+	for _, rp := range plans {
+		note := ""
+		if rp.Creating {
+			note = "  (directory will be created)"
+		}
+		fmt.Fprintf(w, "%-16s %-6s %s%s\n  add %d, replace %d, remove->quarantine %d\n", rp.Profile, rp.RootID, rp.Dir, note, len(rp.Add), len(rp.Replace), len(rp.Remove))
+		for _, rel := range append(append([]string{}, rp.Add...), rp.Replace...) {
+			if d, ok := rp.Dest[rel]; ok {
+				fmt.Fprintf(w, "    → %s\n", d)
+			}
+		}
+		for _, k := range rp.Kept {
+			fmt.Fprintf(w, "    = keep live %s (%s)\n", k.Rel, k.Reason)
+		}
+		for i, rel := range rp.Remove {
+			if i == 10 {
+				fmt.Fprintf(w, "    ... and %d more\n", len(rp.Remove)-10)
+				break
+			}
+			fmt.Fprintf(w, "    - %s\n", rel)
+		}
+	}
+}
+
+// Leftovers lists quarantine folders from earlier restores, next to the app data folders.
+func Leftovers(overrides map[string]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range profile.All() {
+		for _, r := range p.Roots {
+			d := profile.Resolve(p, r, overrides)
+			if d == "" {
+				continue
+			}
+			found, _ := filepath.Glob(filepath.Join(filepath.Dir(d), QuarantinePrefix+"*"))
+			old, _ := filepath.Glob(filepath.Join(filepath.Dir(d), ".chatvault-prerestore-*")) // before the rename
+			found = append(found, old...)
+			for _, f := range found {
+				if !seen[f] {
+					seen[f] = true
+					out = append(out, f)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func unredact(rp RootPlan, rel, staged, live string) error {
+	switch {
+	case rp.Kinds[rel] == archive.KindJSONRedacted:
+		data, err := os.ReadFile(staged)
+		if err != nil {
+			return err
+		}
+		cur, _ := os.ReadFile(live) // missing live file: placeholders are dropped
+		out, err := redact.Restore(data, cur)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(staged, out, 0o644)
+	case rp.Kinds[rel] == archive.KindSQLite:
+		for _, rs := range rp.Root.RedactSQL {
+			if match.Match(rs.File, rel) && sqlitesnap.IsSQLite(live) {
+				if _, err := sqlitesnap.CarryOver(live, staged, rs.Table, rs.KeyCol, rs.KeyRegex); err != nil {
+					return fmt.Errorf("carry over secrets: %w", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// quarantine moves dir/rel (when withMain) and its SQLite sidecars into q/rel.
+func quarantine(do func(from, to string) error, dir, q, rel string, withMain bool) error {
+	src := filepath.Join(dir, filepath.FromSlash(rel))
+	dst := filepath.Join(q, filepath.FromSlash(rel))
+	suffixes := append([]string{}, sqlitesnap.Sidecars...)
+	if withMain {
+		suffixes = append([]string{""}, suffixes...)
+	}
+	for _, s := range suffixes {
+		if _, err := os.Lstat(src + s); err != nil {
+			continue
+		}
+		if err := do(src+s, dst+s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// moveFile renames, falling back to copy+remove across volumes.
+func moveFile(from, to string) error {
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(from, to); err == nil {
+		return nil
+	} else if _, statErr := os.Stat(from); statErr != nil {
+		return err
+	}
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	st, _ := in.Stat()
+	out, err := os.Create(to)
+	if err != nil {
+		in.Close()
+		return err
+	}
+	_, err = io.Copy(out, in)
+	in.Close()
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(to)
+		return err
+	}
+	if st != nil {
+		os.Chtimes(to, st.ModTime(), st.ModTime())
+	}
+	return os.Remove(from)
+}
