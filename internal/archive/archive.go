@@ -299,10 +299,11 @@ func Extract(p, dstDir string, want func(FileEntry) bool) (*Manifest, error) {
 		var out *os.File
 		if want != nil && want(fe) && dstDir != "" {
 			dst := filepath.Join(dstDir, filepath.FromSlash(name))
-			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 				return nil, err
 			}
-			if out, err = os.Create(dst); err != nil {
+			// owner-only: staged files can hold conversations and restored secrets
+			if out, err = os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err != nil {
 				return nil, err
 			}
 			w = io.MultiWriter(h, out)

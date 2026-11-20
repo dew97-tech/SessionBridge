@@ -3,6 +3,7 @@ package archive
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,27 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dst, "claude-code")); err == nil {
 		t.Fatal("unselected file was extracted")
+	}
+}
+
+func TestExtractIsOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permission bits")
+	}
+	dir, m := stage(t, map[string]string{"p/r/f.txt": "x"})
+	out := filepath.Join(t.TempDir(), "b"+Ext)
+	if err := Write(out, dir, m); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if _, err := Extract(out, dst, func(FileEntry) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{"p/r/f.txt": 0o600, "p/r": 0o700} {
+		st, err := os.Stat(filepath.Join(dst, filepath.FromSlash(p)))
+		if err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s: mode %v err %v, want %o", p, st, err, want)
+		}
 	}
 }
 

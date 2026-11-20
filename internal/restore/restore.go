@@ -218,6 +218,10 @@ func Run(o Options) (*Result, error) {
 					return nil, fmt.Errorf("%s: rewrite paths: %w (nothing changed)", rel, err)
 				}
 			}
+			// keep the mode of the file being replaced; files with no live copy stay 0600
+			if st, err := os.Stat(live); err == nil {
+				os.Chmod(staged, st.Mode().Perm())
+			}
 		}
 	}
 
@@ -576,7 +580,7 @@ func rewritePaths(rp RootPlan, rel, staged string, rw pathmap.Rewrite, log io.Wr
 	if len(unmapped) > 0 {
 		fmt.Fprintf(log, "WARN %s: %d paths have no mapping, left as-is (e.g. %s)\n", rel, len(unmapped), unmapped[0])
 	}
-	return os.WriteFile(staged, out, 0o644)
+	return os.WriteFile(staged, out, 0o600)
 }
 
 // shouldReplace decides whether the archived copy may overwrite the live file at livePath.
@@ -659,7 +663,7 @@ func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites m
 	// matters when one restore spans two Antigravity variants; upgrade if that becomes common.
 	for _, db := range order {
 		q := filepath.Join(filepath.Dir(filepath.Dir(db)), QuarantinePrefix+ts, filepath.Base(filepath.Dir(db))+"-index")
-		if err := os.MkdirAll(q, 0o755); err != nil {
+		if err := os.MkdirAll(q, 0o700); err != nil {
 			return n, err
 		}
 		if _, err := sqlitesnap.Snapshot(db, filepath.Join(q, "conversation_summaries.db.before-restore"), false); err != nil {
@@ -737,7 +741,7 @@ func unredact(rp RootPlan, rel, staged, live string) error {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(staged, out, 0o644)
+		return os.WriteFile(staged, out, 0o600)
 	case rp.Kinds[rel] == archive.KindSQLite:
 		for _, rs := range rp.Root.RedactSQL {
 			if match.Match(rs.File, rel) && sqlitesnap.IsSQLite(live) {
@@ -771,7 +775,7 @@ func quarantine(do func(from, to string) error, dir, q, rel string, withMain boo
 
 // moveFile renames, falling back to copy+remove across volumes.
 func moveFile(from, to string) error {
-	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 		return err
 	}
 	if err := os.Rename(from, to); err == nil {
@@ -784,7 +788,11 @@ func moveFile(from, to string) error {
 		return err
 	}
 	st, _ := in.Stat()
-	out, err := os.Create(to)
+	perm := os.FileMode(0o600)
+	if st != nil {
+		perm = st.Mode().Perm()
+	}
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
 	if err != nil {
 		in.Close()
 		return err
