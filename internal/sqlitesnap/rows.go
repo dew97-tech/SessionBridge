@@ -170,3 +170,69 @@ func UpsertRows(path, table string, rows []Row) error {
 	}
 	return tx.Commit()
 }
+
+func RewriteBlobs(path, table, col string, fn func([]byte) ([]byte, bool)) error {
+	if !IsSQLite(path) {
+		return nil
+	}
+	db, err := sql.Open("sqlite", URI(path, "_pragma=busy_timeout(10000)"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	var found string
+	err = db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&found)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	rows, err := db.Query(fmt.Sprintf(`SELECT rowid, "%s" FROM "%s"`, col, table))
+	if err != nil {
+		return err
+	}
+	type edit struct {
+		rowid int64
+		data  []byte
+	}
+	var edits []edit
+	for rows.Next() {
+		var rowid int64
+		var data []byte
+		if err := rows.Scan(&rowid, &data); err != nil {
+			rows.Close()
+			return err
+		}
+		if len(data) == 0 {
+			continue
+		}
+		if out, changed := fn(data); changed {
+			edits = append(edits, edit{rowid, out})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(edits) == 0 {
+		return nil
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt := fmt.Sprintf(`UPDATE "%s" SET "%s" = ? WHERE rowid = ?`, table, col)
+	for _, e := range edits {
+		if _, err := tx.Exec(stmt, e.data, e.rowid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

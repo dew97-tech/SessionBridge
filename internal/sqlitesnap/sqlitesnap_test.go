@@ -121,3 +121,29 @@ func TestRedactAndCarryOver(t *testing.T) {
 		t.Fatal("carry-over did not restore live token")
 	}
 }
+
+func TestRewriteBlobs(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "conv.db")
+	db, err := sql.Open("sqlite", URI(p, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, "CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB)")
+	mustExec(t, db, "INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", []byte("old-blob"))
+	db.Close()
+
+	if err := RewriteBlobs(p, "no_such_table", "data", func(b []byte) ([]byte, bool) { return b, true }); err != nil {
+		t.Fatalf("missing table: %v", err)
+	}
+	if err := RewriteBlobs(p, "trajectory_metadata_blob", "data", func(b []byte) ([]byte, bool) {
+		if string(b) == "old-blob" {
+			return []byte("new-blob"), true
+		}
+		return b, false
+	}); err != nil {
+		t.Fatalf("RewriteBlobs: %v", err)
+	}
+	if count(t, p, "SELECT count(*) FROM trajectory_metadata_blob WHERE id='main' AND data=CAST('new-blob' AS BLOB)") != 1 {
+		t.Fatal("blob was not updated")
+	}
+}
