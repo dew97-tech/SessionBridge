@@ -1,9 +1,12 @@
 package restore
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -144,5 +147,106 @@ func TestCatalogBackupRestoreSelectedSessions(t *testing.T) {
 	}
 	if len(full.Sessions) < 5 { // a, b, s1, s2, s3
 		t.Errorf("full archive session index has %d entries", len(full.Sessions))
+	}
+}
+
+func pbStr(num uint64, s string) []byte {
+	return pbBytes(num, []byte(s))
+}
+
+func pbBytes(num uint64, payload []byte) []byte {
+	var hdr [2 * binary.MaxVarintLen64]byte
+	n := binary.PutUvarint(hdr[:], (num<<3)|2)
+	n += binary.PutUvarint(hdr[n:], uint64(len(payload)))
+	return append(hdr[:n], payload...)
+}
+
+func TestAntigravityRelocateRewritesProtobufMetadata(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses Linux paths for same-OS Antigravity relocation")
+	}
+	e := setup(t)
+	oldPath := "/home/david/Documents/office_works/seo"
+	newPath := "/home/david/Documents/office"
+	oldURI := "file://" + oldPath
+	newURI := "file://" + newPath
+
+	ws := pbStr(1, oldURI)
+	trajMeta := bytes.Join([][]byte{pbBytes(1, ws), pbStr(6, "a"), pbStr(7, oldURI)}, nil)
+	rawSummary := bytes.Join([][]byte{pbStr(1, "SEO Task"), pbBytes(9, ws), pbBytes(17, trajMeta)}, nil)
+
+	adb := filepath.Join(e.ag, "conversations", "a.db")
+	execDB(t, adb, "CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB)")
+	db, err := sql.Open("sqlite", sqlitesnap.URI(adb, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", trajMeta); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	sdb := filepath.Join(e.ag, "conversation_summaries.db")
+	os.Remove(sdb)
+	execDB(t, sdb, summarySchema)
+	db, err = sql.Open("sqlite", sqlitesnap.URI(sdb, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES ('a','SEO Task','',6,'2026-11-24 10:00:00+00:00',?,'2026-11-24 10:00:00+00:00',?)`, `["`+oldURI+`"]`, rawSummary); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	arch, _, err := backup.Run(backup.Options{Sessions: []string{"antigravity:a"}, Dest: e.dest, Procs: noProcs, Versions: noVersions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(adb)
+	execDB(t, sdb, "DELETE FROM conversation_summaries WHERE conversation_id='a'")
+
+	if _, err := Run(Options{
+		Archive:    arch,
+		Sessions:   []string{"antigravity:a"},
+		Targets:    map[string]string{"antigravity:a": newPath},
+		Yes:        true,
+		SafetyDest: filepath.Join(e.dest, "pre"),
+		Procs:      noProcs,
+		Versions:   noVersions,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := sqlitesnap.ReadRows(sdb, "conversation_summaries", "conversation_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rows["a"]["workspace_uris"].V; got != `["`+newURI+`"]` {
+		t.Errorf("workspace_uris = %s, want [%q]", got, newURI)
+	}
+	db, err = sql.Open("sqlite", sqlitesnap.URI(sdb, "mode=ro"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotRaw []byte
+	if err := db.QueryRow("SELECT raw_summary FROM conversation_summaries WHERE conversation_id='a'").Scan(&gotRaw); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if bytes.Contains(gotRaw, []byte(oldURI)) || bytes.Count(gotRaw, []byte(newURI)) != 3 {
+		t.Errorf("raw_summary URIs not rewritten: old=%v newCount=%d", bytes.Contains(gotRaw, []byte(oldURI)), bytes.Count(gotRaw, []byte(newURI)))
+	}
+
+	db, err = sql.Open("sqlite", sqlitesnap.URI(adb, "mode=ro"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotTraj []byte
+	if err := db.QueryRow("SELECT data FROM trajectory_metadata_blob WHERE id='main'").Scan(&gotTraj); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if bytes.Contains(gotTraj, []byte(oldURI)) || bytes.Count(gotTraj, []byte(newURI)) != 2 {
+		t.Errorf("trajectory_metadata_blob URIs not rewritten: old=%v newCount=%d", bytes.Contains(gotTraj, []byte(oldURI)), bytes.Count(gotTraj, []byte(newURI)))
 	}
 }

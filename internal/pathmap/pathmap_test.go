@@ -1,6 +1,8 @@
 package pathmap
 
 import (
+	"bytes"
+	"encoding/binary"
 	"strings"
 	"testing"
 )
@@ -96,5 +98,55 @@ func TestJSONDoubleSlashStringDoesNotPanic(t *testing.T) {
 	out, un, err := JSON([]byte(`{"a":"//","b":"/x"}`), "linux", Map{}.For("linux"))
 	if err != nil || len(un) != 0 || !strings.Contains(string(out), `"//"`) {
 		t.Fatalf("%s %v %v", out, un, err)
+	}
+}
+
+func pbFieldBytes(num uint64, payload []byte) []byte {
+	var b bytes.Buffer
+	writeLengthField(&b, (num<<3)|2, payload)
+	return b.Bytes()
+}
+
+func pbFieldVarint(num, v uint64) []byte {
+	var hdr [2 * binary.MaxVarintLen64]byte
+	n := binary.PutUvarint(hdr[:], num<<3)
+	n += binary.PutUvarint(hdr[n:], v)
+	return hdr[:n]
+}
+
+func TestProtobufRewritesNestedURIs(t *testing.T) {
+	oldURI := "file:///home/david/Documents/office_works/seo"
+	newURI := "file:///home/david/Documents/office"
+	ws := pbFieldBytes(1, []byte(oldURI))
+	meta := bytes.Join([][]byte{
+		pbFieldBytes(1, ws),
+		pbFieldBytes(6, []byte("conv-123")),
+		pbFieldBytes(7, []byte(oldURI)),
+	}, nil)
+	rawSummary := bytes.Join([][]byte{
+		pbFieldBytes(1, []byte("Title")),
+		pbFieldVarint(2, 6),
+		pbFieldBytes(9, ws),
+		pbFieldBytes(17, meta),
+	}, nil)
+
+	rw := Relocate("/home/david/Documents/office_works/seo", "/home/david/Documents/office", "linux", Map{}.For("linux"))
+	out, unmapped, changed := Protobuf(rawSummary, "linux", rw)
+	if !changed || len(unmapped) != 0 {
+		t.Fatalf("changed=%v unmapped=%v", changed, unmapped)
+	}
+	if bytes.Contains(out, []byte(oldURI)) {
+		t.Fatalf("old URI survived in protobuf: %q", out)
+	}
+	if got := bytes.Count(out, []byte(newURI)); got != 3 {
+		t.Fatalf("want 3 rewritten URIs, got %d", got)
+	}
+	if _, _, changed2 := Protobuf(out, "linux", rw); changed2 {
+		t.Fatal("expected second pass to report changed=false")
+	}
+
+	dummy := []byte{0x0a, 0x0b}
+	if got, _, ch := Protobuf(dummy, "linux", rw); ch || !bytes.Equal(got, dummy) {
+		t.Fatalf("dummy mutated: %v %x", ch, got)
 	}
 }

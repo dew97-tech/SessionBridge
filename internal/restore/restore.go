@@ -8,6 +8,7 @@
 package restore
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -558,24 +559,37 @@ func projectDirs(s archive.SessionEntry, rw pathmap.Rewrite, log io.Writer) (str
 	return old, pathmap.ProjectDir(mapped), nil
 }
 
-// rewritePaths converts paths inside a staged file: Claude Code transcripts (top-level cwd
-// keys only) and Code-tab session JSON (every whole-string path).
 func rewritePaths(rp RootPlan, rel, staged string, rw pathmap.Rewrite, log io.Writer) error {
 	var out []byte
 	var unmapped []string
-	data, err := os.ReadFile(staged)
-	if err != nil {
-		return err
-	}
 	switch {
 	case rp.Profile == "claude-code" && strings.HasSuffix(rel, ".jsonl"):
-		out, unmapped = pathmap.Transcript(data, hostOS, rw)
-	case rp.Profile == "claude-desktop" && strings.HasSuffix(rel, ".json"):
-		if out, unmapped, err = pathmap.JSON(data, hostOS, rw); err != nil {
+		data, err := os.ReadFile(staged)
+		if err != nil {
 			return err
 		}
+		out, unmapped = pathmap.Transcript(data, hostOS, rw)
+	case rp.Profile == "claude-desktop" && strings.HasSuffix(rel, ".json"):
+		data, err := os.ReadFile(staged)
+		if err != nil {
+			return err
+		}
+		var err2 error
+		if out, unmapped, err2 = pathmap.JSON(data, hostOS, rw); err2 != nil {
+			return err2
+		}
+	case strings.HasPrefix(rp.Profile, "antigravity") && strings.HasPrefix(rel, "conversations/") && strings.HasSuffix(rel, ".db"):
+		err := sqlitesnap.RewriteBlobs(staged, "trajectory_metadata_blob", "data", func(b []byte) ([]byte, bool) {
+			rewritten, um, changed := pathmap.Protobuf(b, hostOS, rw)
+			unmapped = append(unmapped, um...)
+			return rewritten, changed
+		})
+		if len(unmapped) > 0 {
+			fmt.Fprintf(log, "WARN %s: %d paths have no mapping, left as-is (e.g. %s)\n", rel, len(unmapped), unmapped[0])
+		}
+		return err
 	default:
-		return nil // conversation DBs/protobufs keep their bytes (see PHASE0.md Q2/Q3)
+		return nil
 	}
 	if len(unmapped) > 0 {
 		fmt.Fprintf(log, "WARN %s: %d paths have no mapping, left as-is (e.g. %s)\n", rel, len(unmapped), unmapped[0])
@@ -638,19 +652,36 @@ func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites m
 			continue // app has never created its index here; it will discover the files itself
 		}
 		row := s.SummaryRow
-		if v, ok := row["workspace_uris"]; ok && rewrites[s.Key] != nil {
-			var uris []string
-			if json.Unmarshal([]byte(v.V), &uris) == nil {
-				for i, u := range uris {
-					if m, ok := pathmap.URI(u, hostOS, rewrites[s.Key]); ok {
-						uris[i] = m
-					} else {
-						fmt.Fprintf(log, "WARN %q: workspace %s has no mapping, left as-is\n", s.Title, u)
+		if rw := rewrites[s.Key]; rw != nil {
+			cloned := false
+			cloneRow := func() {
+				if !cloned {
+					row = maps.Clone(row)
+					cloned = true
+				}
+			}
+			if v, ok := row["workspace_uris"]; ok {
+				var uris []string
+				if json.Unmarshal([]byte(v.V), &uris) == nil {
+					for i, u := range uris {
+						if m, ok := pathmap.URI(u, hostOS, rw); ok {
+							uris[i] = m
+						} else {
+							fmt.Fprintf(log, "WARN %q: workspace %s has no mapping, left as-is\n", s.Title, u)
+						}
+					}
+					b, _ := json.Marshal(uris)
+					cloneRow()
+					row["workspace_uris"] = sqlitesnap.Value{T: "s", V: string(b)}
+				}
+			}
+			if v, ok := row["raw_summary"]; ok && v.T == "b" && v.V != "" {
+				if raw, err := base64.StdEncoding.DecodeString(v.V); err == nil {
+					if out, _, changed := pathmap.Protobuf(raw, hostOS, rw); changed {
+						cloneRow()
+						row["raw_summary"] = sqlitesnap.Value{T: "b", V: base64.StdEncoding.EncodeToString(out)}
 					}
 				}
-				b, _ := json.Marshal(uris)
-				row = maps.Clone(row)
-				row["workspace_uris"] = sqlitesnap.Value{T: "s", V: string(b)}
 			}
 		}
 		if _, seen := rows[db]; !seen {
