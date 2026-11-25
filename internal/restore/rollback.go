@@ -1,0 +1,319 @@
+package restore
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"sessionbridge/internal/archive"
+	"sessionbridge/internal/proc"
+	"sessionbridge/internal/profile"
+	"sessionbridge/internal/progress"
+	"sessionbridge/internal/sqlitesnap"
+)
+
+// DBSnapshot records a pre-restore backup of a mutated SQLite index database.
+type DBSnapshot struct {
+	LivePath     string `json:"live_path"`
+	SnapshotPath string `json:"snapshot_path"`
+}
+
+// Journal is the structured record written to restore-<ts>.journal.json.
+type Journal struct {
+	Timestamp    time.Time    `json:"timestamp,omitempty"`
+	Archive      string       `json:"archive"`
+	Profiles     []string     `json:"profiles,omitempty"`
+	SafetyBackup string       `json:"safety_backup,omitempty"`
+	Quarantine   []string     `json:"quarantine,omitempty"`
+	Moves        []move       `json:"moves,omitempty"`
+	Added        []string     `json:"added,omitempty"`
+	DBSnapshots  []DBSnapshot `json:"db_snapshots,omitempty"`
+}
+
+// JournalSummary describes an available restore journal for UI listing.
+type JournalSummary struct {
+	Path       string    `json:"path"`
+	Timestamp  time.Time `json:"timestamp"`
+	Archive    string    `json:"archive"`
+	Moves      int       `json:"moves"`
+	Added      int       `json:"added"`
+	DBRestores int       `json:"db_restores"`
+}
+
+// RollbackResult summarizes a rollback dry-run or execution.
+type RollbackResult struct {
+	Journal     string   `json:"journal"`
+	MovesUndone int      `json:"moves_undone"`
+	AddedMoved  int      `json:"added_moved"`
+	DBsRestored int      `json:"dbs_restored"`
+	UndoneDir   string   `json:"undone_dir,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+// ListJournals returns restore journals found in safetyDest, newest first.
+func ListJournals(safetyDest string) ([]JournalSummary, error) {
+	if safetyDest == "" {
+		return nil, nil
+	}
+	matches, _ := filepath.Glob(filepath.Join(safetyDest, "restore-*.journal.json"))
+	var out []JournalSummary
+	for _, p := range matches {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var j Journal
+		if json.Unmarshal(b, &j) != nil {
+			continue
+		}
+		ts := j.Timestamp
+		if ts.IsZero() {
+			if st, err := os.Stat(p); err == nil {
+				ts = st.ModTime().UTC()
+			}
+		}
+		out = append(out, JournalSummary{
+			Path:       p,
+			Timestamp:  ts,
+			Archive:    j.Archive,
+			Moves:      len(j.Moves),
+			Added:      len(j.Added),
+			DBRestores: len(j.DBSnapshots),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Timestamp.After(out[j].Timestamp) })
+	return out, nil
+}
+
+// Rollback reverses a previous restore using its journal file.
+// Without yes=true, it performs a dry run without modifying files.
+func Rollback(journalPath string, yes bool, procs proc.Lister, prog progress.Func, log io.Writer) (*RollbackResult, error) {
+	if procs == nil {
+		procs = proc.List
+	}
+	if log == nil {
+		log = io.Discard
+	}
+	b, err := os.ReadFile(journalPath)
+	if err != nil {
+		return nil, fmt.Errorf("read journal %s: %w", journalPath, err)
+	}
+	var j Journal
+	if err := json.Unmarshal(b, &j); err != nil {
+		return nil, fmt.Errorf("parse journal %s: %w", journalPath, err)
+	}
+	if len(j.Moves) == 0 && len(j.Added) == 0 && len(j.DBSnapshots) == 0 {
+		return nil, errors.New("journal contains no recorded changes to undo")
+	}
+
+	// Refuse if affected apps are running.
+	pList, err := procs()
+	if err != nil {
+		return nil, fmt.Errorf("cannot verify apps are closed: %w", err)
+	}
+	var busy []string
+	checkProfs := j.Profiles
+	if len(checkProfs) == 0 {
+		for _, p := range profile.All() {
+			checkProfs = append(checkProfs, p.Name)
+		}
+	}
+	for _, name := range checkProfs {
+		if p, ok := profile.Get(name); ok {
+			for _, bp := range profile.BusyProcs(p, pList) {
+				busy = append(busy, name+": "+bp)
+			}
+		}
+	}
+	if len(busy) > 0 {
+		return nil, fmt.Errorf("close these apps before rolling back:\n  %s", strings.Join(busy, "\n  "))
+	}
+
+	res := &RollbackResult{
+		Journal:     journalPath,
+		MovesUndone: len(j.Moves),
+		AddedMoved:  len(j.Added),
+		DBsRestored: len(j.DBSnapshots),
+	}
+	if !yes {
+		fmt.Fprintf(log, "rollback dry run for %s:\n  restore %d database snapshot(s)\n  reverse %d file move(s)\n  move aside %d newly added file(s)\n",
+			journalPath, res.DBsRestored, res.MovesUndone, res.AddedMoved)
+		return res, nil
+	}
+
+	ts := time.Now().UTC().Format("20060102T150405Z")
+	undoneRoot := filepath.Join(filepath.Dir(journalPath), ".sessionbridge-undone-"+ts)
+	progress.Emit(prog, progress.Event{Stage: "Rollback", Label: "Restoring database snapshots"})
+
+	// 1. Restore pre-restore DB snapshots first.
+	for _, ds := range j.DBSnapshots {
+		if _, err := os.Stat(ds.SnapshotPath); err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("missing DB snapshot %s", ds.SnapshotPath))
+			continue
+		}
+		if err := restoreDBSnapshot(ds.LivePath, ds.SnapshotPath); err != nil {
+			return res, fmt.Errorf("restore DB %s: %w", ds.LivePath, err)
+		}
+	}
+
+	// 2. Move newly added files aside to undone folder (never delete).
+	addedSet := map[string]bool{}
+	for i, p := range j.Added {
+		addedSet[p] = true
+		if _, err := os.Lstat(p); err != nil {
+			continue
+		}
+		if err := os.MkdirAll(undoneRoot, 0o700); err != nil {
+			return res, err
+		}
+		res.UndoneDir = undoneRoot
+		dst := filepath.Join(undoneRoot, fmt.Sprintf("%04d-%s", i, filepath.Base(p)))
+		if err := moveFile(p, dst); err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("could not move added file %s: %v", p, err))
+		}
+	}
+
+	// 3. Reverse recorded moves in reverse order.
+	total := len(j.Moves)
+	for i := total - 1; i >= 0; i-- {
+		mv := j.Moves[i]
+		progress.Emit(prog, progress.Event{
+			Stage: "Rollback",
+			Index: total - i,
+			Total: total,
+			Label: filepath.Base(mv.From),
+		})
+		// Skip moves whose source was inside staging (which was deleted) unless moving live back to undone.
+		if _, err := os.Lstat(mv.To); err != nil {
+			continue
+		}
+		if strings.Contains(mv.From, ".sessionbridge-restore-") {
+			if addedSet[mv.To] {
+				continue // already moved aside above
+			}
+			if err := os.MkdirAll(undoneRoot, 0o700); err == nil {
+				res.UndoneDir = undoneRoot
+				_ = moveFile(mv.To, filepath.Join(undoneRoot, filepath.Base(mv.To)))
+			}
+			continue
+		}
+		if err := moveFile(mv.To, mv.From); err != nil {
+			return res, fmt.Errorf("undo move %s -> %s: %w", mv.To, mv.From, err)
+		}
+	}
+	fmt.Fprintf(log, "rolled back restore from %s\n", journalPath)
+	return res, nil
+}
+
+func restoreDBSnapshot(liveDB, snapDB string) error {
+	for _, suf := range sqlitesnap.Sidecars {
+		_ = os.Remove(liveDB + suf)
+	}
+	in, err := os.Open(snapDB)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(liveDB), 0o700); err != nil {
+		return err
+	}
+	tmp := liveDB + ".rollback.tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, liveDB)
+}
+
+// CleanItem is one removable quarantine directory or pre-restore archive.
+type CleanItem struct {
+	Path    string    `json:"path"`
+	Kind    string    `json:"kind"` // "quarantine" or "pre-restore-archive"
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"mod_time"`
+}
+
+// CleanResult summarizes what CleanLeftovers found or removed.
+type CleanResult struct {
+	Items      []CleanItem `json:"items"`
+	TotalBytes int64       `json:"total_bytes"`
+	Removed    int         `json:"removed"`
+}
+
+// CleanLeftovers lists or deletes quarantine folders and pre-restore archives older than olderThan.
+func CleanLeftovers(dest string, overrides map[string]string, olderThan time.Duration, yes bool) (*CleanResult, error) {
+	cutoff := time.Now().Add(-olderThan)
+	res := &CleanResult{}
+
+	for _, d := range Leftovers(overrides) {
+		st, err := os.Stat(d)
+		if err != nil {
+			continue
+		}
+		if olderThan > 0 && st.ModTime().After(cutoff) {
+			continue
+		}
+		sz := dirSize(d)
+		res.Items = append(res.Items, CleanItem{Path: d, Kind: "quarantine", Size: sz, ModTime: st.ModTime().UTC()})
+		res.TotalBytes += sz
+	}
+
+	if dest != "" {
+		preArchives, _ := filepath.Glob(filepath.Join(dest, "pre-restore", "*"+archive.Ext))
+		for _, a := range preArchives {
+			st, err := os.Stat(a)
+			if err != nil {
+				continue
+			}
+			if olderThan > 0 && st.ModTime().After(cutoff) {
+				continue
+			}
+			res.Items = append(res.Items, CleanItem{Path: a, Kind: "pre-restore-archive", Size: st.Size(), ModTime: st.ModTime().UTC()})
+			res.TotalBytes += st.Size()
+		}
+	}
+
+	if yes {
+		for _, it := range res.Items {
+			if it.Kind == "quarantine" {
+				if err := os.RemoveAll(it.Path); err == nil {
+					res.Removed++
+				}
+			} else {
+				if err := os.Remove(it.Path); err == nil {
+					_ = os.Remove(archive.SidecarPath(it.Path))
+					res.Removed++
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
+func dirSize(dir string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if st, err := d.Info(); err == nil {
+				total += st.Size()
+			}
+		}
+		return nil
+	})
+	return total
+}

@@ -1,0 +1,1968 @@
+const token = document.querySelector('meta[name="sb-token"]').content;
+
+const ICO = {
+  folder: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 011.2-1.2h3.2l1.4 1.5h5.4a1.2 1.2 0 011.2 1.2v6.1a1.2 1.2 0 01-1.2 1.2H3a1.2 1.2 0 01-1.2-1.2V4.2z"/></svg>',
+  chev: '<svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>',
+  trash: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h11M6 4.2V2.7h4v1.5M4.5 4.2l.6 8.8a1 1 0 001 .9h3.8a1 1 0 001-.9l.6-8.8"/></svg>',
+  arrowLeft: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 8H3.5M7 4.5L3.5 8 7 11.5"/></svg>',
+  arrowRight: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9M9 4.5L12.5 8 9 11.5"/></svg>',
+  arrowUp: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7"/></svg>',
+  warn: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2L1.8 13.2h12.4L8 2.2zM8 6.4v3.2M8 11.6h.01"/></svg>',
+  danger: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.8v3.6M8 11h.01"/></svg>',
+  inbox: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 9.5l1.6-6h8.4l1.6 6v3a1 1 0 01-1 1H3.2a1 1 0 01-1-1v-3z"/><path d="M2.2 9.5h3.3l1 1.8h3l1-1.8h3.3"/></svg>',
+  cloud: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5h7.2a2.8 2.8 0 00.4-5.57A4.2 4.2 0 004 6.2a3.1 3.1 0 00.5 6.3z"/></svg>',
+  history: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 101.4-3.7M2.5 2.8v2.7h2.7M8 5v3.2l2.1 1.2"/></svg>',
+  sliders: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="var(--surface)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--surface)"/><circle cx="6.5" cy="11.5" r="1.4" fill="var(--surface)"/></svg>',
+};
+
+const state = {
+  os: null,
+  config: null,
+  secrets: null,
+  appState: null,
+  profiles: [],
+  running: {},
+  knownFolders: [],
+  backupSessions: [],
+  backupSelected: new Set(),
+  backupOpen: new Set(),
+  backupFilterApp: '',
+  restoreSource: 'local',
+  localArchives: [],
+  remoteArchives: [],
+  currentArchive: null,
+  archiveSessions: [],
+  restoreSelected: new Set(),
+  restoreOpen: new Set(),
+  restoreFilterApp: '',
+  destTargets: {},
+  defaultTargets: {},
+  conflictChoices: {},
+};
+
+const backupSessionByKey = new Map();
+const backupDom = createTreeDomIndex();
+const restoreDom = createTreeDomIndex();
+let currentBackupGroups = [];
+let currentRestoreGroups = [];
+let prevRunningCount = null;
+let procSettleTimer = null;
+
+function createTreeDomIndex() {
+  return {
+    groupRows: new Map(),
+    groupChks: new Map(),
+    groupKids: new Map(),
+    groupItems: new Map(),
+    sessRows: new Map(),
+    sessChks: new Map(),
+    sessDelBtns: new Map(),
+    itemToGroup: new Map(),
+  };
+}
+
+function resetTreeDomIndex(dom) {
+  dom.groupRows.clear();
+  dom.groupChks.clear();
+  dom.groupKids.clear();
+  dom.groupItems.clear();
+  dom.sessRows.clear();
+  dom.sessChks.clear();
+  dom.sessDelBtns.clear();
+  dom.itemToGroup.clear();
+}
+
+function prefersReducedMotion() {
+  return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function rafDebounce(fn) {
+  let rafId = 0;
+  return () => {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      fn();
+    });
+  };
+}
+
+async function api(url, opts = {}) {
+  const headers = Object.assign({ 'X-SB-Token': token }, opts.headers || {});
+  if (opts.body && typeof opts.body !== 'string') {
+    headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(url, Object.assign({}, opts, { headers }));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = data.error || { summary: res.statusText };
+    const msg = err.hint ? `${err.summary}\n\n${err.hint}` : err.summary;
+    const e = new Error(msg);
+    e.friendly = err;
+    throw e;
+  }
+  return data;
+}
+
+function fmtSize(n) {
+  if (!n) return '0 B';
+  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(1) + ' GB';
+  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + ' MB';
+  if (n >= 1 << 10) return Math.round(n >> 10) + ' KB';
+  return n + ' B';
+}
+
+function fmtDate(s) {
+  if (!s) return '';
+  return new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function appPretty(p) {
+  return ({
+    'claude-desktop': 'Claude Desktop',
+    'claude-code': 'Claude Code',
+    'antigravity': 'Antigravity',
+    'antigravity-ide': 'Antigravity IDE',
+    'antigravity-cli': 'Antigravity CLI',
+  })[p] || p;
+}
+
+function appClass(p) {
+  return p && p.startsWith('claude') ? 'app-claude' : 'app-ag';
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderEmptyState(icon, title, hint, actionHtml = '') {
+  return `<div class="empty-state">
+    ${icon}
+    <div class="empty-title">${esc(title)}</div>
+    <div class="empty-hint">${hint}</div>
+    ${actionHtml}
+  </div>`;
+}
+
+function notify(msg, kind = 'ok') {
+  const region = document.getElementById('toastRegion');
+  const el = document.createElement('div');
+  el.className = `toast toast-${kind}`;
+  el.innerHTML = `<span class="tag ${kind === 'ok' ? 'tag-ok' : 'tag-err'}">${kind === 'ok' ? 'OK' : 'Error'}</span><span>${esc(msg)}</span>`;
+  region.appendChild(el);
+  const removeNow = () => { if (el.isConnected) el.remove(); };
+  setTimeout(() => {
+    if (!el.isConnected) return;
+    if (prefersReducedMotion()) {
+      removeNow();
+      return;
+    }
+    el.classList.add('toast-leaving');
+    el.addEventListener('animationend', removeNow, { once: true });
+    setTimeout(removeNow, 220);
+  }, 4600);
+}
+
+// ---- Navigation & Theme
+
+document.querySelectorAll('.nav-item').forEach(btn => {
+  btn.addEventListener('click', () => switchView(btn.dataset.view));
+});
+
+function switchView(name) {
+  document.querySelectorAll('.nav-item').forEach(b => {
+    const active = b.dataset.view === name;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  if (name === 'restore') loadArchives();
+  if (name === 'remote') loadRemoteList();
+  if (name === 'history') loadHistory();
+  if (name === 'settings') renderSettings();
+}
+
+function applyTheme(theme) {
+  document.body.setAttribute('data-theme', theme);
+  const btn = document.getElementById('themeBtn');
+  if (btn) btn.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
+  try { localStorage.setItem('sb-theme', theme); } catch {}
+}
+
+try {
+  const savedTheme = localStorage.getItem('sb-theme');
+  if (savedTheme === 'light' || savedTheme === 'dark') applyTheme(savedTheme);
+} catch {}
+
+document.getElementById('themeBtn').addEventListener('click', () => {
+  const cur = document.body.getAttribute('data-theme');
+  applyTheme(cur === 'dark' ? 'light' : 'dark');
+});
+
+document.getElementById('switchTuiBtn').addEventListener('click', () => {
+  showModal('Switch to Terminal UI', '<p>Open the Bubble Tea Terminal UI in your terminal window?</p>', [
+    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+    { label: 'Switch Once', cls: 'btn-secondary', onClick: () => doSwitchTUI(false) },
+    { label: 'Switch & Set Default', cls: 'btn-primary', onClick: () => doSwitchTUI(true) },
+  ]);
+});
+
+async function doSwitchTUI(persist) {
+  await api('/api/ui/switch-tui', { method: 'POST', body: { persist } }).catch(() => {});
+  showModal('Switching to Terminal UI', '<p>SessionBridge is opening the Bubble Tea Terminal UI in your terminal. You may close this window.</p>', []);
+}
+
+async function bootstrap() {
+  const data = await api('/api/bootstrap');
+  state.os = data.os;
+  state.config = data.config;
+  state.secrets = data.secrets;
+  state.appState = data.state;
+  state.profiles = data.profiles || [];
+  state.running = data.running || {};
+  state.knownFolders = data.known_folders || [];
+
+  const osTxt = document.getElementById('osBadgeText');
+  if (osTxt) osTxt.textContent = `${data.os.pretty_label} · ${data.os.host}`;
+  renderProcBadge();
+  populateBackupControls();
+  renderRemoteForm();
+  renderSettings();
+  await loadBackupSessions();
+  setInterval(pollProcesses, 2500);
+}
+
+async function pollProcesses() {
+  if (document.hidden) return;
+  try {
+    const res = await api('/api/processes');
+    state.running = res.running || {};
+    renderProcBadge();
+    if (!document.getElementById('restoreStepPlan').classList.contains('hidden')) {
+      const hasBlocked = document.getElementById('preflightCard').dataset.blocked === 'true';
+      if (hasBlocked && Object.keys(state.running).length === 0) {
+        runPreflightAndPlan();
+      }
+    }
+  } catch {}
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) pollProcesses();
+});
+
+function renderProcBadge() {
+  const badge = document.getElementById('procBadge');
+  const txt = document.getElementById('procBadgeText');
+  const keys = Object.keys(state.running);
+  if (keys.length === 0) {
+    badge.className = 'status-chip status-ok';
+    txt.textContent = 'All apps closed';
+    if (prevRunningCount !== null && prevRunningCount > 0 && !prefersReducedMotion()) {
+      badge.classList.add('status-settled');
+      clearTimeout(procSettleTimer);
+      procSettleTimer = setTimeout(() => badge.classList.remove('status-settled'), 700);
+    }
+  } else {
+    clearTimeout(procSettleTimer);
+    badge.className = 'status-chip status-warn';
+    txt.textContent = 'Running: ' + keys.map(appPretty).join(', ');
+  }
+  prevRunningCount = keys.length;
+}
+
+// ---- Accessible Modal (Focus Trap + Restore) & SSE Job Runner
+
+let modalDismissible = true;
+let lastModalTrigger = null;
+
+function getModalFocusable() {
+  const card = document.getElementById('modalCard');
+  if (!card) return [];
+  return Array.from(card.querySelectorAll('a[href], button:not([disabled]):not(.hidden), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+    .filter(el => !el.closest('.hidden') && el.offsetParent !== null);
+}
+
+function showModal(title, html, buttons, opts = {}) {
+  const backdrop = document.getElementById('modalBackdrop');
+  const wasHidden = backdrop.classList.contains('hidden');
+  if (wasHidden && document.activeElement instanceof HTMLElement) {
+    lastModalTrigger = document.activeElement;
+  }
+
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalBody').innerHTML = html;
+  const card = document.getElementById('modalCard');
+  card.classList.toggle('modal-danger', !!opts.danger);
+  card.classList.remove('modal-escalate');
+  if (opts.escalate && !prefersReducedMotion()) {
+    void card.offsetWidth;
+    card.classList.add('modal-escalate');
+  }
+
+  const foot = document.getElementById('modalFoot');
+  foot.innerHTML = '';
+  for (const b of buttons) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn ' + (b.cls || 'btn-secondary');
+    btn.textContent = b.label;
+    if (b.id) btn.id = b.id;
+    if (b.disabled) btn.disabled = true;
+    btn.onclick = b.onClick;
+    foot.appendChild(btn);
+  }
+  modalDismissible = buttons.length > 0;
+  document.getElementById('modalCloseBtn').classList.toggle('hidden', !modalDismissible);
+  backdrop.classList.remove('hidden');
+
+  let initialTarget = null;
+  if (opts.initialFocus) {
+    initialTarget = typeof opts.initialFocus === 'string' ? card.querySelector(opts.initialFocus) : opts.initialFocus;
+  }
+  if (!initialTarget) {
+    const bodyFocusable = document.getElementById('modalBody').querySelector('input:not([disabled]), select:not([disabled]), button:not([disabled])');
+    initialTarget = bodyFocusable || getModalFocusable()[0] || card;
+  }
+  if (initialTarget && typeof initialTarget.focus === 'function') {
+    initialTarget.focus();
+  }
+}
+
+function closeModal() {
+  const backdrop = document.getElementById('modalBackdrop');
+  backdrop.classList.add('hidden');
+  const card = document.getElementById('modalCard');
+  card.classList.remove('modal-danger', 'modal-escalate');
+  if (lastModalTrigger && lastModalTrigger.isConnected && typeof lastModalTrigger.focus === 'function') {
+    lastModalTrigger.focus();
+  }
+  lastModalTrigger = null;
+}
+
+document.getElementById('modalCloseBtn').addEventListener('click', closeModal);
+document.addEventListener('keydown', e => {
+  const backdrop = document.getElementById('modalBackdrop');
+  if (backdrop.classList.contains('hidden')) return;
+  if (e.key === 'Escape' && modalDismissible) {
+    closeModal();
+    return;
+  }
+  if (e.key === 'Tab') {
+    const focusables = getModalFocusable();
+    if (!focusables.length) {
+      e.preventDefault();
+      document.getElementById('modalCard').focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !document.getElementById('modalCard').contains(document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+});
+
+function runJobModal(title, endpoint, payload, onSuccess) {
+  showModal(title, `
+    <div id="jobStage" class="muted">Starting…</div>
+    <div class="progress-track"><div id="jobBar" class="progress-fill is-active"></div></div>
+    <div id="jobDetail" class="muted mono num"></div>
+  `, []);
+
+  api(endpoint, { method: 'POST', body: payload }).then(({ job_id }) => {
+    const es = new EventSource(`/api/jobs/${encodeURIComponent(job_id)}/events`);
+    es.onmessage = ev => {
+      const snap = JSON.parse(ev.data);
+      const p = snap.progress || {};
+      const stageEl = document.getElementById('jobStage');
+      const barEl = document.getElementById('jobBar');
+      const detEl = document.getElementById('jobDetail');
+      if (stageEl) stageEl.textContent = p.stage ? `${p.stage}${p.label ? ' · ' + p.label : ''}` : 'Working…';
+      if (barEl) {
+        let pct = 35;
+        if (p.bytes_total > 0) pct = Math.min(100, Math.round((p.bytes_done * 100) / p.bytes_total));
+        else if (p.total > 0) pct = Math.min(100, Math.round((p.index * 100) / p.total));
+        barEl.style.width = pct + '%';
+      }
+      if (detEl && p.bytes_total > 0) {
+        detEl.textContent = `${fmtSize(p.bytes_done)} / ${fmtSize(p.bytes_total)}`;
+      } else if (detEl && p.total > 0) {
+        detEl.textContent = `${p.index} / ${p.total}`;
+      }
+      if (snap.done) {
+        es.close();
+        if (barEl) barEl.classList.remove('is-active');
+        if (snap.error) {
+          showModal('Operation Failed', `
+            <div class="danger-banner">${ICO.danger}<div>${esc(snap.error.summary)}</div></div>
+            ${snap.error.hint ? `<p class="muted">${esc(snap.error.hint)}</p>` : ''}
+          `, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }]);
+          return;
+        }
+        onSuccess(snap.result);
+      }
+    };
+    es.onerror = () => {
+      es.close();
+      const barEl = document.getElementById('jobBar');
+      if (barEl) barEl.classList.remove('is-active');
+      showModal('Connection Interrupted', `
+        <div class="danger-banner">${ICO.danger}<div>Lost progress stream for background job. Check History &amp; Rollback to verify status.</div></div>
+      `, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }]);
+    };
+  }).catch(err => {
+    showModal('Error', `<div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>`, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }]);
+  });
+}
+
+// ---- Folder Picker (Native OS dialog + built-in fallback)
+
+async function pickFolder(initial, onSelect) {
+  try {
+    const res = await api('/api/fs/pick', { method: 'POST', body: { title: 'Select Folder', initial: initial || '' } });
+    if (!res.unavailable) {
+      if (!res.cancelled && res.path) onSelect(res.path);
+      return;
+    }
+  } catch {}
+  openBuiltinBrowser(initial || '', onSelect);
+}
+
+async function openBuiltinBrowser(startDir, onSelect) {
+  let cur = startDir || '';
+  async function load(path) {
+    let res;
+    try {
+      res = await api('/api/fs/browse?path=' + encodeURIComponent(path));
+    } catch {
+      res = await api('/api/fs/browse?path=');
+    }
+    cur = res.current;
+    const rows = (res.entries || []).map(e =>
+      `<div class="dir-row" tabindex="0" data-path="${esc(e.path)}">
+        <span class="dir-row-name">${ICO.folder}<span>${esc(e.name)}</span></span>
+        <span class="muted">${esc(e.tag || '')}</span>
+      </div>`
+    ).join('') || '<div class="dir-row muted">No subfolders</div>';
+
+    showModal('Choose Folder', `
+      <div class="input-group fb-bar">
+        <button id="fbUpBtn" class="btn btn-ghost" type="button">${ICO.arrowUp}<span>Up</span></button>
+        <input id="fbPathInput" type="text" value="${esc(cur)}" aria-label="Folder path">
+        <button id="fbGoBtn" class="btn btn-secondary" type="button">Open</button>
+      </div>
+      <div class="dir-list">${rows}</div>
+    `, [
+      { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+      { label: 'Use Folder', cls: 'btn-primary', onClick: () => {
+        const chosen = document.getElementById('fbPathInput').value.trim();
+        closeModal();
+        if (chosen) onSelect(chosen);
+      } },
+    ], { initialFocus: '#fbPathInput' });
+
+    document.querySelectorAll('.dir-row[data-path]').forEach(el => {
+      el.ondblclick = () => load(el.dataset.path);
+      el.onclick = () => { document.getElementById('fbPathInput').value = el.dataset.path; };
+      el.onkeydown = e => { if (e.key === 'Enter') load(el.dataset.path); };
+    });
+    document.getElementById('fbGoBtn').onclick = () => load(document.getElementById('fbPathInput').value.trim());
+    document.getElementById('fbUpBtn').onclick = () => {
+      if (!cur) return;
+      const sep = cur.includes('\\') ? '\\' : '/';
+      const parts = cur.replace(/[\\/]+$/, '').split(/[\\/]/);
+      parts.pop();
+      load(parts.join(sep) || sep);
+    };
+  }
+  await load(cur);
+}
+
+// ---- DOUBLE-WARNING DELETE SESSION FLOW (Single + Batch)
+
+function summarizeSessionSelection(sessions) {
+  const toolCounts = new Map();
+  const pathSet = new Set();
+  let totalBytes = 0;
+  let totalMsgs = 0;
+  let knownMsgSessions = 0;
+
+  for (const s of sessions) {
+    toolCounts.set(s.Profile, (toolCounts.get(s.Profile) || 0) + 1);
+    const p = s.PrimaryPath || s.ProjectPath;
+    if (p) pathSet.add(p);
+    totalBytes += s.Size || 0;
+    if (s.MessageCount > 0) {
+      totalMsgs += s.MessageCount;
+      knownMsgSessions += 1;
+    }
+  }
+  return {
+    toolCounts,
+    paths: Array.from(pathSet),
+    totalBytes,
+    totalMsgs,
+    knownMsgSessions,
+  };
+}
+
+function promptDeleteStep1(input) {
+  const sessions = Array.isArray(input) ? input : [input];
+  if (!sessions.length) return;
+
+  const isBatch = sessions.length > 1;
+  const sum = summarizeSessionSelection(sessions);
+  const osLabel = state.os ? `${state.os.pretty_label} (${state.os.host})` : 'Local system';
+  const toolPills = Array.from(sum.toolCounts.entries())
+    .map(([prof, cnt]) => `<span class="tool-pill ${appClass(prof)}">${esc(appPretty(prof))}${isBatch ? ` (${cnt})` : ''}</span>`)
+    .join(' ');
+
+  const title = isBatch
+    ? `Delete ${sessions.length} Sessions — Warning 1 of 2`
+    : 'Delete Session — Warning 1 of 2';
+
+  let dossierRows = '';
+  if (!isBatch) {
+    const s = sessions[0];
+    const pathVal = s.PrimaryPath || s.ProjectPath || '—';
+    const msgs = s.MessageCount ? `${s.MessageCount} messages` : 'Unknown message count';
+    dossierRows = `
+      <tr><th>Session Title</th><td><strong>${esc(s.Title)}</strong></td></tr>
+      <tr><th>Target Tool</th><td>${toolPills}</td></tr>
+      <tr><th>Source OS / Path</th><td>${esc(osLabel)}<div class="mono">${esc(pathVal)}</div></td></tr>
+      <tr><th>Messages &amp; Size</th><td>${esc(msgs)} · ${fmtSize(s.Size)}</td></tr>
+    `;
+  } else {
+    const itemsHtml = sessions.map(s =>
+      `<li><span><strong>${esc(s.Title)}</strong> <span class="${appClass(s.Profile)}">(${esc(appPretty(s.Profile))})</span></span><span class="mono muted">${fmtSize(s.Size)}</span></li>`
+    ).join('');
+    const pathsHtml = sum.paths.length
+      ? sum.paths.slice(0, 6).map(p => `<div class="mono">${esc(p)}</div>`).join('') + (sum.paths.length > 6 ? `<div class="muted">+ ${sum.paths.length - 6} more path(s)</div>` : '')
+      : '<div>—</div>';
+    const msgSummary = sum.knownMsgSessions > 0 ? `${sum.totalMsgs} known messages` : 'Message counts unavailable';
+    dossierRows = `
+      <tr><th>Sessions (${sessions.length})</th><td><ul class="dossier-list">${itemsHtml}</ul></td></tr>
+      <tr><th>Target Tools</th><td>${toolPills}</td></tr>
+      <tr><th>Source OS / Paths</th><td>${esc(osLabel)}${pathsHtml}</td></tr>
+      <tr><th>Messages &amp; Size</th><td>${esc(msgSummary)} · ${fmtSize(sum.totalBytes)} total</td></tr>
+    `;
+  }
+
+  const warnText = isBatch
+    ? `You are about to permanently remove <strong>${sessions.length} sessions</strong> from local storage across ${sum.toolCounts.size} tool profile(s).`
+    : `You are about to permanently remove this session from <strong>${esc(appPretty(sessions[0].Profile))}</strong> local storage.`;
+
+  showModal(title, `
+    <div class="warn-banner">${ICO.warn}<div>${warnText}</div></div>
+    <table class="meta-table"><tbody>${dossierRows}</tbody></table>
+  `, [
+    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+    { label: 'Continue to Final Warning', cls: 'btn-danger', onClick: () => promptDeleteStep2(sessions) },
+  ]);
+}
+
+function promptDeleteStep2(input) {
+  const sessions = Array.isArray(input) ? input : [input];
+  const isBatch = sessions.length > 1;
+  const sum = summarizeSessionSelection(sessions);
+  const toolsList = Array.from(sum.toolCounts.keys()).map(appPretty).join(', ');
+
+  const title = isBatch
+    ? `Confirm Permanent Deletion (${sessions.length} Sessions) — Warning 2 of 2`
+    : 'Confirm Permanent Deletion — Warning 2 of 2';
+
+  const summaryPara = isBatch
+    ? `Deleting <strong>${sessions.length} sessions</strong> across <strong>${esc(toolsList)}</strong> (${fmtSize(sum.totalBytes)} total).`
+    : `Deleting <strong>${esc(sessions[0].Title)}</strong> (${esc(appPretty(sessions[0].Profile))} · ${fmtSize(sessions[0].Size)}).`;
+
+  showModal(title, `
+    <div class="danger-banner">${ICO.danger}<div>
+      <strong>This action is permanent and irreversible.</strong><br>
+      Deleted sessions bypass restore quarantine and are <em>not</em> saved to <code>.sessionbridge-prerestore-*</code>. Unless you have a backup archive, these conversations cannot be recovered.
+    </div></div>
+    <p>${summaryPara}</p>
+    <div class="confirm-phrase-wrap">
+      <label class="field-label" for="deleteConfirmInput">Type <code>DELETE</code> exactly to unlock permanent removal:</label>
+      <input id="deleteConfirmInput" type="text" autocomplete="off" spellcheck="false" placeholder="DELETE">
+    </div>
+  `, [
+    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+    { label: 'Delete Permanently', id: 'confirmDeleteFinalBtn', cls: 'btn-danger', disabled: true, onClick: () => executeDeleteSessions(sessions) },
+  ], { danger: true, escalate: true, initialFocus: '#deleteConfirmInput' });
+
+  const inp = document.getElementById('deleteConfirmInput');
+  const btn = document.getElementById('confirmDeleteFinalBtn');
+  const syncArmed = () => {
+    const armed = inp.value === 'DELETE';
+    btn.disabled = !armed;
+    inp.classList.toggle('is-armed', armed);
+    btn.classList.toggle('is-armed', armed);
+  };
+  inp.addEventListener('input', syncArmed);
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && inp.value === 'DELETE') {
+      executeDeleteSessions(sessions);
+    }
+  });
+}
+
+async function executeDeleteSessions(sessions) {
+  const btn = document.getElementById('confirmDeleteFinalBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Deleting…';
+  }
+  try {
+    let msg = '';
+    let warnings = [];
+    if (sessions.length === 1) {
+      const target = sessions[0];
+      const res = await api('/api/sessions/delete', {
+        method: 'POST',
+        body: { key: target.Key, confirm_step: 2, confirm_text: 'DELETE' },
+      });
+      state.backupSelected.delete(target.Key);
+      msg = `Deleted "${res.title}" (${res.files_removed} file(s)${res.db_rows_removed ? ', ' + res.db_rows_removed + ' index row(s)' : ''}).`;
+      warnings = res.warnings || [];
+    } else {
+      const keys = sessions.map(s => s.Key);
+      const res = await api('/api/sessions/delete-batch', {
+        method: 'POST',
+        body: { keys, confirm_step: 2, confirm_text: 'DELETE' },
+      });
+      for (const k of keys) state.backupSelected.delete(k);
+      const deletedCount = (res.deleted && res.deleted.length) || keys.length;
+      msg = `Deleted ${deletedCount} session(s) (${res.files_removed} file(s)${res.db_rows_removed ? ', ' + res.db_rows_removed + ' index row(s)' : ''}).`;
+      warnings = res.warnings || [];
+    }
+    closeModal();
+    await loadBackupSessions();
+    notify(msg, 'ok');
+    if (warnings.length) {
+      notify('Warnings: ' + warnings.join('; '), 'err');
+    }
+  } catch (err) {
+    showModal('Could Not Delete Session', `
+      <div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>
+    `, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }], { danger: true });
+  }
+}
+
+// ---- BACKUP VIEW
+
+function populateBackupControls() {
+  document.getElementById('backupDestInput').value = state.config.dest || '';
+  document.getElementById('backupOptional').checked = !!state.config.optional;
+  document.getElementById('backupAutoVerify').checked = state.config.auto_verify !== false;
+  document.getElementById('backupUploadVPC').checked = !!(state.config.remote && state.config.remote.enabled);
+
+  const recSel = document.getElementById('recentDestsSelect');
+  const recents = (state.appState && state.appState.recent_dests) || [];
+  recSel.innerHTML = `<option value="">Recent…</option>` + recents.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
+  recSel.onchange = () => { if (recSel.value) document.getElementById('backupDestInput').value = recSel.value; };
+
+  const bar = document.getElementById('backupPresetBar');
+  const presets = Object.values((state.config && state.config.presets) || {});
+  bar.innerHTML = presets.map(p => `<button class="btn btn-secondary btn-sm" type="button" data-preset="${esc(p.name)}">Run ${esc(p.name)}</button>`).join('');
+  bar.querySelectorAll('[data-preset]').forEach(btn => {
+    btn.onclick = () => runJobModal(`Running Preset: ${btn.dataset.preset}`, '/api/presets/run', { name: btn.dataset.preset }, showBackupResult);
+  });
+
+  renderAppChips('backupAppChips', state.backupFilterApp, val => {
+    state.backupFilterApp = val;
+    renderBackupTree();
+  });
+}
+
+function renderAppChips(containerId, active, onChange) {
+  const el = document.getElementById(containerId);
+  const apps = [
+    ['', 'All'],
+    ['claude-desktop', 'Claude Desktop'],
+    ['claude-code', 'Claude Code'],
+    ['antigravity', 'Antigravity'],
+    ['antigravity-ide', 'IDE'],
+    ['antigravity-cli', 'CLI'],
+  ];
+  el.innerHTML = apps.map(([k, lbl]) => {
+    const isAct = active === k;
+    return `<button class="seg-btn ${isAct ? 'active' : ''}" type="button" role="tab" aria-selected="${isAct}" data-app="${k}">${lbl}</button>`;
+  }).join('');
+  el.querySelectorAll('.seg-btn').forEach(c => {
+    c.onclick = () => {
+      renderAppChips(containerId, c.dataset.app, onChange);
+      onChange(c.dataset.app);
+    };
+  });
+}
+
+function attachSearchHaystacks(sessions) {
+  for (const s of sessions) {
+    const label = `${appPretty(s.Profile)} · ${s.Project}`;
+    s._groupLabel = label;
+    s._searchHaystack = `${s.Title || ''}\n${label}\n${s.ProjectPath || ''}`.toLowerCase();
+    s._updatedMs = s.Updated ? new Date(s.Updated).getTime() : 0;
+  }
+}
+
+async function loadBackupSessions() {
+  const res = await api('/api/sessions');
+  state.backupSessions = res.sessions || [];
+  attachSearchHaystacks(state.backupSessions);
+
+  backupSessionByKey.clear();
+  for (const s of state.backupSessions) backupSessionByKey.set(s.Key, s);
+  for (const k of Array.from(state.backupSelected)) {
+    if (!backupSessionByKey.has(k)) state.backupSelected.delete(k);
+  }
+
+  if (state.backupOpen.size === 0 && state.backupSessions.length > 0) {
+    state.backupOpen.add(state.backupSessions[0]._groupLabel);
+  }
+  renderBackupTree();
+}
+
+function groupSessions(sessions, appFilter, textFilter, sortMode) {
+  const q = (textFilter || '').trim().toLowerCase();
+  const map = new Map();
+  for (const s of sessions) {
+    if (appFilter && s.Profile !== appFilter) continue;
+    const label = s._groupLabel || `${appPretty(s.Profile)} · ${s.Project}`;
+    if (q) {
+      const hay = s._searchHaystack || `${s.Title}\n${label}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    if (!map.has(label)) map.set(label, { label, profile: s.Profile, items: [], latest: 0, size: 0 });
+    const g = map.get(label);
+    g.items.push(s);
+    g.size += s.Size || 0;
+    const t = s._updatedMs || new Date(s.Updated).getTime();
+    if (t > g.latest) g.latest = t;
+  }
+  const groups = Array.from(map.values());
+  for (const g of groups) {
+    if (sortMode === 'largest') g.items.sort((a, b) => (b.Size || 0) - (a.Size || 0));
+    else if (sortMode === 'name') g.items.sort((a, b) => a.Title.localeCompare(b.Title));
+    else g.items.sort((a, b) => (b._updatedMs || 0) - (a._updatedMs || 0));
+  }
+  if (sortMode === 'largest') groups.sort((a, b) => b.size - a.size);
+  else if (sortMode === 'name') groups.sort((a, b) => a.label.localeCompare(b.label));
+  else groups.sort((a, b) => b.latest - a.latest);
+  return groups;
+}
+
+function buildSessionRowElement(it, selectedSet, dom, withDelete) {
+  const isSel = selectedSet.has(it.Key);
+  const row = document.createElement('div');
+  row.className = `sess-row${withDelete ? '' : ' sess-row-readonly'}${isSel ? ' selected' : ''}`;
+  row.dataset.k = it.Key;
+
+  const mainLbl = document.createElement('label');
+  mainLbl.className = 'sess-main';
+  const chk = document.createElement('input');
+  chk.type = 'checkbox';
+  chk.className = withDelete ? 'sess-chk' : 'r-sess-chk';
+  chk.dataset.k = it.Key;
+  chk.checked = isSel;
+
+  const titleSpan = document.createElement('span');
+  titleSpan.className = 'sess-title';
+  titleSpan.textContent = `${it.Title}${it.Format === 'pb' ? ' (.pb)' : ''}`;
+  mainLbl.append(chk, titleSpan);
+
+  const meta = document.createElement('div');
+  meta.className = 'sess-meta';
+  if (withDelete) {
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'msg-count';
+    msgSpan.textContent = it.MessageCount ? `${it.MessageCount} msgs` : '—';
+    meta.appendChild(msgSpan);
+  }
+  const dateSpan = document.createElement('span');
+  dateSpan.textContent = fmtDate(it.Updated);
+  const sizeSpan = document.createElement('span');
+  sizeSpan.textContent = fmtSize(it.Size);
+  meta.append(dateSpan, sizeSpan);
+
+  row.append(mainLbl, meta);
+
+  if (withDelete) {
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = `btn-del-row${isSel ? ' is-selected' : ''}`;
+    delBtn.dataset.delKey = it.Key;
+    delBtn.setAttribute('aria-label', `Delete session ${it.Title}`);
+    delBtn.innerHTML = `${ICO.trash}<span>Delete</span>`;
+    row.appendChild(delBtn);
+    dom.sessDelBtns.set(it.Key, delBtn);
+  }
+
+  dom.sessRows.set(it.Key, row);
+  dom.sessChks.set(it.Key, chk);
+  return row;
+}
+
+function mountGroupKidsIfNeeded(gLabel, dom, selectedSet, withDelete) {
+  const kidsEl = dom.groupKids.get(gLabel);
+  if (!kidsEl || kidsEl.dataset.populated === '1') return;
+  const items = dom.groupItems.get(gLabel) || [];
+  const frag = document.createDocumentFragment();
+  for (const it of items) {
+    frag.appendChild(buildSessionRowElement(it, selectedSet, dom, withDelete));
+  }
+  kidsEl.appendChild(frag);
+  kidsEl.dataset.populated = '1';
+}
+
+function syncGroupCheckboxInPlace(gLabel, dom, selectedSet) {
+  const chk = dom.groupChks.get(gLabel);
+  const items = dom.groupItems.get(gLabel) || [];
+  if (!chk || !items.length) return;
+  let selCount = 0;
+  for (const it of items) if (selectedSet.has(it.Key)) selCount += 1;
+  chk.checked = selCount === items.length;
+  chk.indeterminate = selCount > 0 && selCount < items.length;
+}
+
+function syncItemRowInPlace(key, dom, selectedSet) {
+  const isSel = selectedSet.has(key);
+  const row = dom.sessRows.get(key);
+  if (row) row.classList.toggle('selected', isSel);
+  const chk = dom.sessChks.get(key);
+  if (chk && chk.checked !== isSel) chk.checked = isSel;
+  const delBtn = dom.sessDelBtns.get(key);
+  if (delBtn) delBtn.classList.toggle('is-selected', isSel);
+}
+
+function renderBackupTree() {
+  const wrap = document.getElementById('backupTreeWrap');
+  const whole = document.getElementById('backupWholeProfiles').checked;
+  resetTreeDomIndex(backupDom);
+
+  if (whole) {
+    currentBackupGroups = [];
+    wrap.innerHTML = state.profiles.map(p => `<div class="group-row">
+      <span class="${appClass(p.name)}">${esc(appPretty(p.name))}</span>
+      <span class="group-meta mono">${esc(p.roots.map(r => r.path || '(not detected)').join(' · '))}</span>
+    </div>`).join('');
+    syncBackupSelectionUI();
+    return;
+  }
+
+  const searchQ = document.getElementById('backupSearch').value;
+  const sortMode = document.getElementById('backupSort').value;
+  const groups = groupSessions(state.backupSessions, state.backupFilterApp, searchQ, sortMode);
+  currentBackupGroups = groups;
+
+  if (!groups.length) {
+    if (!state.backupSessions.length) {
+      wrap.innerHTML = renderEmptyState(
+        ICO.inbox,
+        'No local sessions detected',
+        'SessionBridge found no conversations in default app folders. Check Paths &amp; Presets to set custom profile overrides.'
+      );
+    } else {
+      wrap.innerHTML = renderEmptyState(
+        ICO.inbox,
+        'No matching sessions',
+        'Adjust your tool filter or clear the search query to see detected conversations.',
+        '<button id="clearBackupFiltersBtn" class="btn btn-secondary btn-sm" type="button">Reset Filters</button>'
+      );
+      const clr = document.getElementById('clearBackupFiltersBtn');
+      if (clr) {
+        clr.onclick = () => {
+          state.backupFilterApp = '';
+          document.getElementById('backupSearch').value = '';
+          renderAppChips('backupAppChips', '', val => {
+            state.backupFilterApp = val;
+            renderBackupTree();
+          });
+          renderBackupTree();
+        };
+      }
+    }
+    syncBackupSelectionUI();
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  const forceOpen = searchQ.trim() !== '';
+
+  for (const g of groups) {
+    const open = state.backupOpen.has(g.label) || forceOpen;
+    backupDom.groupItems.set(g.label, g.items);
+    for (const it of g.items) backupDom.itemToGroup.set(it.Key, g.label);
+
+    const hdr = document.createElement('div');
+    hdr.className = 'group-row';
+    hdr.tabIndex = 0;
+    hdr.setAttribute('aria-expanded', open ? 'true' : 'false');
+    hdr.dataset.g = g.label;
+
+    hdr.innerHTML = `${ICO.chev}`;
+    hdr.querySelector('.chev').classList.toggle('open', open);
+
+    const gChk = document.createElement('input');
+    gChk.type = 'checkbox';
+    gChk.className = 'grp-chk';
+    gChk.dataset.g = g.label;
+    gChk.setAttribute('aria-label', `Select ${g.label}`);
+
+    const gTitle = document.createElement('span');
+    gTitle.className = `group-title ${appClass(g.profile)}`;
+    gTitle.textContent = g.label;
+
+    const gMeta = document.createElement('span');
+    gMeta.className = 'group-meta';
+    gMeta.textContent = `${g.items.length} ${g.items.length === 1 ? 'session' : 'sessions'} · ${fmtSize(g.size)}`;
+
+    hdr.append(gChk, gTitle, gMeta);
+
+    const kidsEl = document.createElement('div');
+    kidsEl.className = `group-kids${open ? '' : ' hidden'}`;
+    kidsEl.dataset.g = g.label;
+    kidsEl.dataset.populated = '0';
+
+    backupDom.groupRows.set(g.label, hdr);
+    backupDom.groupChks.set(g.label, gChk);
+    backupDom.groupKids.set(g.label, kidsEl);
+
+    syncGroupCheckboxInPlace(g.label, backupDom, state.backupSelected);
+    if (open) mountGroupKidsIfNeeded(g.label, backupDom, state.backupSelected, true);
+
+    frag.append(hdr, kidsEl);
+  }
+
+  wrap.replaceChildren(frag);
+  syncBackupSelectionUI();
+}
+
+function toggleBackupGroup(gLabel) {
+  const hdr = backupDom.groupRows.get(gLabel);
+  const kidsEl = backupDom.groupKids.get(gLabel);
+  if (!hdr || !kidsEl) return;
+  const nextOpen = kidsEl.classList.contains('hidden');
+  if (nextOpen) {
+    state.backupOpen.add(gLabel);
+    mountGroupKidsIfNeeded(gLabel, backupDom, state.backupSelected, true);
+  } else {
+    state.backupOpen.delete(gLabel);
+  }
+  kidsEl.classList.toggle('hidden', !nextOpen);
+  hdr.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  const chev = hdr.querySelector('.chev');
+  if (chev) chev.classList.toggle('open', nextOpen);
+}
+
+// Single delegated listener on #backupTreeWrap (zero DOM teardown on selection/disclosure)
+const backupTreeWrapEl = document.getElementById('backupTreeWrap');
+backupTreeWrapEl.addEventListener('change', e => {
+  const t = e.target;
+  if (!(t instanceof HTMLInputElement)) return;
+  if (t.classList.contains('sess-chk')) {
+    const key = t.dataset.k;
+    if (t.checked) state.backupSelected.add(key);
+    else state.backupSelected.delete(key);
+    syncItemRowInPlace(key, backupDom, state.backupSelected);
+    const gLabel = backupDom.itemToGroup.get(key);
+    if (gLabel) syncGroupCheckboxInPlace(gLabel, backupDom, state.backupSelected);
+    syncBackupSelectionUI();
+    return;
+  }
+  if (t.classList.contains('grp-chk')) {
+    const gLabel = t.dataset.g;
+    const items = backupDom.groupItems.get(gLabel) || [];
+    for (const it of items) {
+      if (t.checked) state.backupSelected.add(it.Key);
+      else state.backupSelected.delete(it.Key);
+      syncItemRowInPlace(it.Key, backupDom, state.backupSelected);
+    }
+    t.indeterminate = false;
+    syncBackupSelectionUI();
+  }
+});
+
+backupTreeWrapEl.addEventListener('click', e => {
+  const target = e.target;
+  if (!(target instanceof Element)) return;
+  const delBtn = target.closest('.btn-del-row');
+  if (delBtn) {
+    e.stopPropagation();
+    const s = backupSessionByKey.get(delBtn.dataset.delKey);
+    if (s) promptDeleteStep1([s]);
+    return;
+  }
+  const groupRow = target.closest('.group-row');
+  if (groupRow && groupRow.dataset.g) {
+    if (target.closest('input[type="checkbox"]')) return;
+    toggleBackupGroup(groupRow.dataset.g);
+  }
+});
+
+backupTreeWrapEl.addEventListener('keydown', e => {
+  const target = e.target;
+  if (!(target instanceof Element)) return;
+  if (target.classList.contains('group-row') && target.dataset.g) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      toggleBackupGroup(target.dataset.g);
+    }
+  }
+});
+
+function getSelectedBackupSessions() {
+  return state.backupSessions.filter(s => state.backupSelected.has(s.Key));
+}
+
+function syncBackupSelectionUI() {
+  const whole = document.getElementById('backupWholeProfiles').checked;
+  const meter = document.getElementById('backupSummaryMeter');
+  const delSlot = document.getElementById('deleteSelectedSlot');
+  const delBtn = document.getElementById('deleteSelectedBtn');
+  const selAllBtn = document.getElementById('backupSelectAllBtn');
+
+  if (whole) {
+    meter.innerHTML = '<span class="meter-primary">Whole app profiles selected</span><span class="meter-detail">Same-OS backup &amp; restore only</span>';
+    delSlot.classList.remove('is-visible');
+    delBtn.disabled = true;
+    delBtn.tabIndex = -1;
+    delBtn.setAttribute('aria-hidden', 'true');
+    selAllBtn.disabled = true;
+    return;
+  }
+
+  selAllBtn.disabled = false;
+  let count = 0;
+  let bytes = 0;
+  const byTool = new Map();
+  for (const s of state.backupSessions) {
+    if (!state.backupSelected.has(s.Key)) continue;
+    count += 1;
+    bytes += s.Size || 0;
+    byTool.set(s.Profile, (byTool.get(s.Profile) || 0) + 1);
+  }
+
+  if (count === 0) {
+    meter.innerHTML = '<span class="meter-primary">0 sessions selected</span><span class="meter-detail">Select sessions above to back up or permanently delete</span>';
+  } else {
+    const breakdown = Array.from(byTool.entries())
+      .map(([prof, n]) => `${n} ${appPretty(prof)}`)
+      .join(' · ');
+    meter.innerHTML = `<span class="meter-primary"><strong>${count}</strong> ${count === 1 ? 'session' : 'sessions'} selected · ${fmtSize(bytes)}</span><span class="meter-breakdown">${esc(breakdown)}</span>`;
+  }
+
+  const showDel = count >= 1;
+  const delLbl = delBtn.querySelector('.btn-label');
+  if (delLbl) delLbl.textContent = `Delete Selected (${count})`;
+  delSlot.classList.toggle('is-visible', showDel);
+  delBtn.disabled = !showDel;
+  delBtn.tabIndex = showDel ? 0 : -1;
+  delBtn.setAttribute('aria-hidden', showDel ? 'false' : 'true');
+
+  const visibleKeys = currentBackupGroups.flatMap(g => g.items.map(i => i.Key));
+  const allVisibleSel = visibleKeys.length > 0 && visibleKeys.every(k => state.backupSelected.has(k));
+  selAllBtn.textContent = allVisibleSel ? 'Deselect All' : 'Select All';
+}
+
+document.getElementById('backupWholeProfiles').onchange = renderBackupTree;
+document.getElementById('backupSearch').addEventListener('input', rafDebounce(renderBackupTree));
+document.getElementById('backupSort').onchange = renderBackupTree;
+document.getElementById('backupRescanBtn').onclick = loadBackupSessions;
+document.getElementById('browseBackupDestBtn').onclick = () => pickFolder(document.getElementById('backupDestInput').value, p => { document.getElementById('backupDestInput').value = p; });
+
+document.getElementById('backupSelectAllBtn').onclick = () => {
+  const allKeys = currentBackupGroups.flatMap(g => g.items.map(i => i.Key));
+  if (!allKeys.length) return;
+  const allSelected = allKeys.every(k => state.backupSelected.has(k));
+  for (const k of allKeys) {
+    if (allSelected) state.backupSelected.delete(k);
+    else state.backupSelected.add(k);
+    syncItemRowInPlace(k, backupDom, state.backupSelected);
+  }
+  for (const g of currentBackupGroups) {
+    syncGroupCheckboxInPlace(g.label, backupDom, state.backupSelected);
+  }
+  syncBackupSelectionUI();
+};
+
+document.getElementById('deleteSelectedBtn').onclick = () => {
+  if (document.getElementById('backupWholeProfiles').checked) return;
+  const selected = getSelectedBackupSessions();
+  if (!selected.length) return;
+  promptDeleteStep1(selected);
+};
+
+document.getElementById('runBackupBtn').onclick = () => {
+  const whole = document.getElementById('backupWholeProfiles').checked;
+  const sessions = whole ? [] : Array.from(state.backupSelected);
+  if (!whole && sessions.length === 0) {
+    notify('Select at least one session or enable Whole app profiles.', 'err');
+    return;
+  }
+  const payload = {
+    sessions,
+    dest: document.getElementById('backupDestInput').value.trim(),
+    optional: document.getElementById('backupOptional').checked,
+    verify: document.getElementById('backupAutoVerify').checked,
+    upload: document.getElementById('backupUploadVPC').checked,
+  };
+  runJobModal('Creating Backup Archive', '/api/backup', payload, showBackupResult);
+};
+
+function showBackupResult(sum) {
+  showModal('Backup Complete', `
+    <div class="summary-strip">
+      <div class="stat-pair"><strong>${sum.sessions_count}</strong><span class="muted">sessions</span></div>
+      <div class="stat-pair"><strong>${sum.files_count}</strong><span class="muted">files</span></div>
+      <div class="stat-pair"><strong>${fmtSize(sum.size_bytes)}</strong><span class="muted">compressed</span></div>
+      <div class="stat-pair"><strong>${sum.redacted_count}</strong><span class="muted">secrets redacted</span></div>
+    </div>
+    <p><strong>Archive:</strong> <code>${esc(sum.archive_path)}</code></p>
+    <p>${sum.verified ? '<span class="tag tag-ok">SHA-256 Verified</span>' : ''} ${sum.remote_uploaded ? `<span class="tag tag-accent">Uploaded: ${esc(sum.remote_uploaded)}</span>` : ''}</p>
+    <p class="muted num">Completed in ${(sum.elapsed_ms / 1000).toFixed(1)}s</p>
+  `, [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
+}
+
+// ---- RESTORE VIEW
+
+document.getElementById('srcLocalBtn').onclick = () => { state.restoreSource = 'local'; toggleSourceTabs(); loadArchives(); };
+document.getElementById('srcRemoteBtn').onclick = () => { state.restoreSource = 'remote'; toggleSourceTabs(); loadArchives(); };
+document.getElementById('refreshArchivesBtn').onclick = loadArchives;
+
+function toggleSourceTabs() {
+  const isLoc = state.restoreSource === 'local';
+  const locBtn = document.getElementById('srcLocalBtn');
+  const remBtn = document.getElementById('srcRemoteBtn');
+  locBtn.classList.toggle('active', isLoc);
+  remBtn.classList.toggle('active', !isLoc);
+  locBtn.setAttribute('aria-selected', isLoc ? 'true' : 'false');
+  remBtn.setAttribute('aria-selected', !isLoc ? 'true' : 'false');
+  document.getElementById('archiveSourceLabel').textContent = isLoc ? 'Local backup archives' : 'HostTier VPC remote archives';
+}
+
+const RESTORE_STEP_ORDER = ['restoreStepArchive', 'restoreStepSessions', 'restoreStepDest', 'restoreStepPlan'];
+
+function showRestoreStep(step) {
+  const activeIdx = RESTORE_STEP_ORDER.indexOf(step);
+  RESTORE_STEP_ORDER.forEach(id => {
+    document.getElementById(id).classList.toggle('hidden', id !== step);
+  });
+  document.querySelectorAll('#restoreStepper .step-item').forEach(el => {
+    const idx = RESTORE_STEP_ORDER.indexOf(el.dataset.step);
+    el.classList.toggle('active', idx === activeIdx);
+    el.classList.toggle('done', idx >= 0 && idx < activeIdx);
+  });
+}
+
+async function loadArchives() {
+  const wrap = document.getElementById('archivesList');
+  wrap.innerHTML = '<p class="muted">Loading archives…</p>';
+  try {
+    if (state.restoreSource === 'local') {
+      const dest = document.getElementById('backupDestInput').value.trim() || state.config.dest;
+      const res = await api('/api/archives?source=local&dest=' + encodeURIComponent(dest));
+      state.localArchives = res.local || [];
+      if (!state.localArchives.length) {
+        wrap.innerHTML = renderEmptyState(
+          ICO.inbox,
+          'No local backup archives found',
+          `Looked inside <code>${esc(dest || '~/sessionbridge-backups')}</code>. Create a backup archive first or browse to another archive folder.`
+        );
+        return;
+      }
+      wrap.innerHTML = `<table class="tbl"><thead><tr><th>Created</th><th>Source</th><th>Sessions</th><th>Size</th><th>Archive</th><th>Actions</th></tr></thead><tbody>` +
+        state.localArchives.map((a, idx) => `<tr>
+          <td data-label="Created">${fmtDate(a.manifest.created_utc)}</td>
+          <td data-label="Source">${esc(a.manifest.host)} / ${esc(a.manifest.os)}</td>
+          <td data-label="Sessions">${a.sessions}</td>
+          <td data-label="Size">${fmtSize(a.size)}</td>
+          <td data-label="Archive"><code>${esc(a.rel || a.name)}</code> ${a.verified ? '<span class="tag tag-ok">Verified</span>' : ''}</td>
+          <td data-label="Actions"><div class="cell-actions">
+            <button class="btn btn-sm btn-secondary verify-loc-btn" type="button" data-idx="${idx}">Verify</button>
+            <button class="btn btn-sm btn-primary open-loc-btn" type="button" data-idx="${idx}"><span>Open</span>${ICO.arrowRight}</button>
+          </div></td>
+        </tr>`).join('') + '</tbody></table>';
+      wrap.querySelectorAll('.verify-loc-btn').forEach(b => {
+        b.onclick = () => {
+          const a = state.localArchives[b.dataset.idx];
+          runJobModal('Verifying Archive', '/api/verify', { path: a.path }, () => {
+            showModal('Integrity Verified', `<p>All SHA-256 checksums match for <code>${esc(a.name)}</code>.</p>`, [{ label: 'OK', cls: 'btn-primary', onClick: () => { closeModal(); loadArchives(); } }]);
+          });
+        };
+      });
+      wrap.querySelectorAll('.open-loc-btn').forEach(b => {
+        b.onclick = () => openArchiveForRestore(state.localArchives[b.dataset.idx]);
+      });
+      return;
+    }
+
+    const res = await api('/api/archives?source=remote');
+    state.remoteArchives = res.remote || [];
+    if (!state.remoteArchives.length) {
+      wrap.innerHTML = renderEmptyState(
+        ICO.cloud,
+        'No remote archives on HostTier VPC',
+        'Enable HostTier VPC sync in backup options or upload an archive from Sessions &amp; Back up.'
+      );
+      return;
+    }
+    wrap.innerHTML = `<table class="tbl"><thead><tr><th>Modified</th><th>Source</th><th>Sessions</th><th>Size</th><th>File</th><th>Actions</th></tr></thead><tbody>` +
+      state.remoteArchives.map((a, idx) => `<tr>
+        <td data-label="Modified">${fmtDate(a.manifest ? a.manifest.created_utc : a.mod_time)}</td>
+        <td data-label="Source">${a.manifest ? esc(a.manifest.host + ' / ' + a.manifest.os) : '—'}</td>
+        <td data-label="Sessions">${a.manifest && a.manifest.sessions ? a.manifest.sessions.length : '?'}</td>
+        <td data-label="Size">${fmtSize(a.size)}</td>
+        <td data-label="File"><code>${esc(a.name)}</code> ${a.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : ''}</td>
+        <td data-label="Actions"><div class="cell-actions">
+          <button class="btn btn-sm btn-primary dl-rem-btn" type="button" data-idx="${idx}"><span>Download &amp; Open</span>${ICO.arrowRight}</button>
+          <button class="btn btn-sm btn-ghost del-rem-btn" type="button" data-idx="${idx}">Delete</button>
+        </div></td>
+      </tr>`).join('') + '</tbody></table>';
+    wrap.querySelectorAll('.dl-rem-btn').forEach(b => {
+      b.onclick = () => {
+        const ra = state.remoteArchives[b.dataset.idx];
+        runJobModal('Downloading from HostTier VPC', '/api/remote/download', { name: ra.name }, res => {
+          closeModal();
+          openArchiveForRestore({ path: res.local_path, manifest: res.manifest, name: ra.name });
+        });
+      };
+    });
+    wrap.querySelectorAll('.del-rem-btn').forEach(b => {
+      b.onclick = () => {
+        const ra = state.remoteArchives[b.dataset.idx];
+        showModal('Delete Remote Archive', `<p>Remove <code>${esc(ra.name)}</code> from HostTier VPC?</p>`, [
+          { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+          { label: 'Delete Remote File', cls: 'btn-danger', onClick: async () => {
+            await api('/api/remote/delete', { method: 'POST', body: { name: ra.name } });
+            closeModal();
+            notify(`Deleted remote archive ${ra.name}`, 'ok');
+            loadArchives();
+          } },
+        ], { danger: true });
+      };
+    });
+  } catch (err) {
+    wrap.innerHTML = `<div class="danger-banner panel-notice">${ICO.danger}<div>${esc(err.message)}</div></div>`;
+  }
+}
+
+function openArchiveForRestore(arch) {
+  state.currentArchive = arch;
+  state.restoreSelected.clear();
+  state.restoreOpen.clear();
+  state.destTargets = {};
+  state.conflictChoices = {};
+  state.restoreFilterApp = '';
+
+  const m = arch.manifest;
+  state.archiveSessions = (m.sessions || []).map(s => ({
+    Key: s.key,
+    Profile: s.profile,
+    Title: s.title,
+    Project: s.project,
+    ProjectPath: s.project_path,
+    Format: s.format,
+    Updated: s.updated,
+    Size: s.size,
+  }));
+  attachSearchHaystacks(state.archiveSessions);
+  if (state.archiveSessions.length > 0) {
+    state.restoreOpen.add(state.archiveSessions[0]._groupLabel);
+  }
+
+  const cross = m.os !== state.os.os;
+  const dirBadge = document.getElementById('restoreDirectionBadge');
+  dirBadge.innerHTML = cross
+    ? `<span>${esc(m.os)}</span>${ICO.arrowRight}<span>${esc(state.os.os)}</span>`
+    : `<span>Same OS (${esc(state.os.os)})</span>`;
+  document.getElementById('restoreArchiveName').textContent = arch.name || arch.path;
+  document.getElementById('restoreSearch').value = '';
+
+  renderAppChips('restoreAppChips', '', val => {
+    state.restoreFilterApp = val;
+    renderRestoreTree();
+  });
+  showRestoreStep('restoreStepSessions');
+  renderRestoreTree();
+}
+
+function renderRestoreTree() {
+  const wrap = document.getElementById('restoreTreeWrap');
+  resetTreeDomIndex(restoreDom);
+
+  const searchQ = document.getElementById('restoreSearch').value;
+  const groups = groupSessions(state.archiveSessions, state.restoreFilterApp, searchQ, 'newest');
+  currentRestoreGroups = groups;
+
+  if (!groups.length) {
+    if (!state.archiveSessions.length) {
+      wrap.innerHTML = renderEmptyState(
+        ICO.inbox,
+        'No selectable sessions in archive',
+        'This archive is a whole-profile backup without a per-session index. Use CLI <code>--profile</code> on the same OS.'
+      );
+    } else {
+      wrap.innerHTML = renderEmptyState(
+        ICO.inbox,
+        'No matching archive sessions',
+        'Adjust the tool filter or search text to view archived sessions.'
+      );
+    }
+    syncRestoreSelectionUI();
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  const forceOpen = searchQ.trim() !== '';
+
+  for (const g of groups) {
+    const open = state.restoreOpen.has(g.label) || forceOpen;
+    restoreDom.groupItems.set(g.label, g.items);
+    for (const it of g.items) restoreDom.itemToGroup.set(it.Key, g.label);
+
+    const hdr = document.createElement('div');
+    hdr.className = 'group-row';
+    hdr.tabIndex = 0;
+    hdr.setAttribute('aria-expanded', open ? 'true' : 'false');
+    hdr.dataset.g = g.label;
+
+    hdr.innerHTML = `${ICO.chev}`;
+    hdr.querySelector('.chev').classList.toggle('open', open);
+
+    const gChk = document.createElement('input');
+    gChk.type = 'checkbox';
+    gChk.className = 'r-grp-chk';
+    gChk.dataset.g = g.label;
+    gChk.setAttribute('aria-label', `Select ${g.label}`);
+
+    const gTitle = document.createElement('span');
+    gTitle.className = `group-title ${appClass(g.profile)}`;
+    gTitle.textContent = g.label;
+
+    const gMeta = document.createElement('span');
+    gMeta.className = 'group-meta';
+    gMeta.textContent = `${g.items.length} · ${fmtSize(g.size)}`;
+
+    hdr.append(gChk, gTitle, gMeta);
+
+    const kidsEl = document.createElement('div');
+    kidsEl.className = `group-kids${open ? '' : ' hidden'}`;
+    kidsEl.dataset.g = g.label;
+    kidsEl.dataset.populated = '0';
+
+    restoreDom.groupRows.set(g.label, hdr);
+    restoreDom.groupChks.set(g.label, gChk);
+    restoreDom.groupKids.set(g.label, kidsEl);
+
+    syncGroupCheckboxInPlace(g.label, restoreDom, state.restoreSelected);
+    if (open) mountGroupKidsIfNeeded(g.label, restoreDom, state.restoreSelected, false);
+
+    frag.append(hdr, kidsEl);
+  }
+
+  wrap.replaceChildren(frag);
+  syncRestoreSelectionUI();
+}
+
+function toggleRestoreGroup(gLabel) {
+  const hdr = restoreDom.groupRows.get(gLabel);
+  const kidsEl = restoreDom.groupKids.get(gLabel);
+  if (!hdr || !kidsEl) return;
+  const nextOpen = kidsEl.classList.contains('hidden');
+  if (nextOpen) {
+    state.restoreOpen.add(gLabel);
+    mountGroupKidsIfNeeded(gLabel, restoreDom, state.restoreSelected, false);
+  } else {
+    state.restoreOpen.delete(gLabel);
+  }
+  kidsEl.classList.toggle('hidden', !nextOpen);
+  hdr.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  const chev = hdr.querySelector('.chev');
+  if (chev) chev.classList.toggle('open', nextOpen);
+}
+
+const restoreTreeWrapEl = document.getElementById('restoreTreeWrap');
+restoreTreeWrapEl.addEventListener('change', e => {
+  const t = e.target;
+  if (!(t instanceof HTMLInputElement)) return;
+  if (t.classList.contains('r-sess-chk')) {
+    const key = t.dataset.k;
+    if (t.checked) state.restoreSelected.add(key);
+    else state.restoreSelected.delete(key);
+    syncItemRowInPlace(key, restoreDom, state.restoreSelected);
+    const gLabel = restoreDom.itemToGroup.get(key);
+    if (gLabel) syncGroupCheckboxInPlace(gLabel, restoreDom, state.restoreSelected);
+    syncRestoreSelectionUI();
+    return;
+  }
+  if (t.classList.contains('r-grp-chk')) {
+    const gLabel = t.dataset.g;
+    const items = restoreDom.groupItems.get(gLabel) || [];
+    for (const it of items) {
+      if (t.checked) state.restoreSelected.add(it.Key);
+      else state.restoreSelected.delete(it.Key);
+      syncItemRowInPlace(it.Key, restoreDom, state.restoreSelected);
+    }
+    t.indeterminate = false;
+    syncRestoreSelectionUI();
+  }
+});
+
+restoreTreeWrapEl.addEventListener('click', e => {
+  const target = e.target;
+  if (!(target instanceof Element)) return;
+  const groupRow = target.closest('.group-row');
+  if (groupRow && groupRow.dataset.g) {
+    if (target.closest('input[type="checkbox"]')) return;
+    toggleRestoreGroup(groupRow.dataset.g);
+  }
+});
+
+restoreTreeWrapEl.addEventListener('keydown', e => {
+  const target = e.target;
+  if (!(target instanceof Element)) return;
+  if (target.classList.contains('group-row') && target.dataset.g) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      toggleRestoreGroup(target.dataset.g);
+    }
+  }
+});
+
+function syncRestoreSelectionUI() {
+  const meter = document.getElementById('restoreSelectionMeter');
+  const selAllBtn = document.getElementById('restoreSelectAllBtn');
+  let count = 0;
+  let bytes = 0;
+  const byTool = new Map();
+  for (const s of state.archiveSessions) {
+    if (!state.restoreSelected.has(s.Key)) continue;
+    count += 1;
+    bytes += s.Size || 0;
+    byTool.set(s.Profile, (byTool.get(s.Profile) || 0) + 1);
+  }
+  if (count === 0) {
+    meter.innerHTML = '<span class="meter-primary">0 sessions selected</span><span class="meter-detail">Check archived sessions to map destinations</span>';
+  } else {
+    const breakdown = Array.from(byTool.entries())
+      .map(([prof, n]) => `${n} ${appPretty(prof)}`)
+      .join(' · ');
+    meter.innerHTML = `<span class="meter-primary"><strong>${count}</strong> ${count === 1 ? 'session' : 'sessions'} selected · ${fmtSize(bytes)}</span><span class="meter-breakdown">${esc(breakdown)}</span>`;
+  }
+  const visibleKeys = currentRestoreGroups.flatMap(g => g.items.map(i => i.Key));
+  const allSel = visibleKeys.length > 0 && visibleKeys.every(k => state.restoreSelected.has(k));
+  selAllBtn.textContent = allSel ? 'Deselect All' : 'Select All';
+}
+
+document.getElementById('restoreSearch').addEventListener('input', rafDebounce(renderRestoreTree));
+document.getElementById('backToArchivesBtn').onclick = () => showRestoreStep('restoreStepArchive');
+document.getElementById('restoreSelectAllBtn').onclick = () => {
+  const keys = currentRestoreGroups.flatMap(g => g.items.map(i => i.Key));
+  if (!keys.length) return;
+  const allSel = keys.every(k => state.restoreSelected.has(k));
+  for (const k of keys) {
+    if (allSel) state.restoreSelected.delete(k);
+    else state.restoreSelected.add(k);
+    syncItemRowInPlace(k, restoreDom, state.restoreSelected);
+  }
+  for (const g of currentRestoreGroups) {
+    syncGroupCheckboxInPlace(g.label, restoreDom, state.restoreSelected);
+  }
+  syncRestoreSelectionUI();
+};
+
+document.getElementById('toDestMapBtn').onclick = async () => {
+  if (state.restoreSelected.size === 0) {
+    notify('Select at least one session to restore.', 'err');
+    return;
+  }
+  const sessions = Array.from(state.restoreSelected);
+  const res = await api('/api/restore/preflight', { method: 'POST', body: { archive: state.currentArchive.path, sessions } }).catch(() => ({ default_targets: {} }));
+  state.defaultTargets = res.default_targets || {};
+  document.getElementById('conflictPolicySelect').value = state.config.on_conflict || 'smart';
+  renderDestMapper();
+  showRestoreStep('restoreStepDest');
+};
+
+function renderDestMapper() {
+  const m = state.currentArchive.manifest;
+  const cross = m.os !== state.os.os;
+  const chosen = (m.sessions || []).filter(s => state.restoreSelected.has(s.key));
+  const wrap = document.getElementById('destMapWrap');
+  wrap.innerHTML = `<table class="tbl"><thead><tr><th>Tool</th><th>Session</th><th>Source Project</th><th>Target Folder</th><th>Batch</th></tr></thead><tbody>` +
+    chosen.map(s => {
+      const val = state.destTargets[s.key] ?? state.defaultTargets[s.key] ?? '';
+      return `<tr>
+        <td data-label="Tool"><span class="${appClass(s.profile)}">${esc(appPretty(s.profile))}</span></td>
+        <td data-label="Session">${esc(s.title)}</td>
+        <td data-label="Source Project"><code>${esc(s.project_path || '—')}</code></td>
+        <td data-label="Target Folder"><div class="input-group">
+          <input type="text" class="dest-inp" data-k="${esc(s.key)}" value="${esc(val)}" placeholder="Select folder…">
+          <button class="btn btn-sm btn-secondary dest-browse-btn" type="button" data-k="${esc(s.key)}">Browse</button>
+        </div></td>
+        <td data-label="Batch"><div class="cell-actions">
+          <button class="btn btn-sm btn-ghost same-proj-btn" type="button" data-k="${esc(s.key)}" data-src="${esc(s.project_path || '')}">Same Project</button>
+          <button class="btn btn-sm btn-ghost all-proj-btn" type="button" data-k="${esc(s.key)}">All</button>
+          ${cross && s.project_path ? `<button class="btn btn-sm btn-ghost save-pm-btn" type="button" data-k="${esc(s.key)}" data-src="${esc(s.project_path)}">Save PathMap</button>` : ''}
+        </div></td>
+      </tr>`;
+    }).join('') + '</tbody></table>';
+
+  wrap.querySelectorAll('.dest-inp').forEach(inp => {
+    inp.onchange = () => { state.destTargets[inp.dataset.k] = inp.value.trim(); };
+  });
+  wrap.querySelectorAll('.dest-browse-btn').forEach(btn => {
+    btn.onclick = () => {
+      const cur = state.destTargets[btn.dataset.k] ?? state.defaultTargets[btn.dataset.k] ?? '';
+      pickFolder(cur, p => {
+        state.destTargets[btn.dataset.k] = p;
+        renderDestMapper();
+      });
+    };
+  });
+  wrap.querySelectorAll('.same-proj-btn').forEach(btn => {
+    btn.onclick = () => {
+      const target = state.destTargets[btn.dataset.k] ?? state.defaultTargets[btn.dataset.k] ?? '';
+      const src = btn.dataset.src;
+      if (!target || !src) return;
+      for (const s of chosen) if (s.project_path === src) state.destTargets[s.key] = target;
+      renderDestMapper();
+    };
+  });
+  wrap.querySelectorAll('.all-proj-btn').forEach(btn => {
+    btn.onclick = () => {
+      const target = state.destTargets[btn.dataset.k] ?? state.defaultTargets[btn.dataset.k] ?? '';
+      if (!target) return;
+      for (const s of chosen) state.destTargets[s.key] = target;
+      renderDestMapper();
+    };
+  });
+  wrap.querySelectorAll('.save-pm-btn').forEach(btn => {
+    btn.onclick = async () => {
+      const target = state.destTargets[btn.dataset.k] ?? state.defaultTargets[btn.dataset.k] ?? '';
+      if (!target) return;
+      const pair = state.os.os === 'windows' ? { windows: target, linux: btn.dataset.src } : { windows: btn.dataset.src, linux: target };
+      const res = await api('/api/pathmap', { method: 'POST', body: pair });
+      state.config.pathmap = res.pathmap;
+      btn.textContent = 'Saved';
+      notify('PathMap pair saved.', 'ok');
+    };
+  });
+}
+
+document.getElementById('backToRestoreSessionsBtn').onclick = () => showRestoreStep('restoreStepSessions');
+document.getElementById('backToDestBtn').onclick = () => showRestoreStep('restoreStepDest');
+document.getElementById('runPreflightPlanBtn').onclick = () => { showRestoreStep('restoreStepPlan'); runPreflightAndPlan(); };
+document.getElementById('recheckPreflightBtn').onclick = runPreflightAndPlan;
+
+async function runPreflightAndPlan() {
+  const preHeading = document.getElementById('preflightHeading');
+  const planHeading = document.getElementById('planHeading');
+  const preEl = document.getElementById('preflightCard');
+  const planEl = document.getElementById('planSummaryCard');
+  const applyBtn = document.getElementById('applyRestoreBtn');
+  preHeading.textContent = 'Pre-flight Checks';
+  planHeading.textContent = 'Dry-Run Plan';
+  preEl.innerHTML = '<p class="muted">Running pre-flight checks…</p>';
+  planEl.innerHTML = '';
+  applyBtn.disabled = true;
+
+  const payload = {
+    archive: state.currentArchive.path,
+    sessions: Array.from(state.restoreSelected),
+    targets: Object.assign({}, state.defaultTargets, state.destTargets),
+    policy: document.getElementById('conflictPolicySelect').value,
+    conflict_choices: state.conflictChoices,
+  };
+
+  try {
+    const { preflight } = await api('/api/restore/preflight', { method: 'POST', body: payload });
+    preEl.dataset.blocked = preflight.can_proceed ? 'false' : 'true';
+    preHeading.textContent = `Pre-flight Checks (${preflight.direction_label})`;
+    preEl.innerHTML = preflight.checks.map(c => {
+      const cls = c.status === 'ok' ? 'tag-ok' : (c.status === 'warn' ? 'tag-warn' : 'tag-err');
+      return `<div class="check-item">
+        <div class="check-item-main">
+          <span class="tag ${cls}">${esc(c.status.toUpperCase())}</span>
+          <div><strong>${esc(c.name)}</strong>: ${esc(c.detail)}${c.hint ? `<div class="muted">${esc(c.hint)}</div>` : ''}</div>
+        </div>
+      </div>`;
+    }).join('');
+
+    if (!preflight.can_proceed) {
+      planEl.innerHTML = '<p class="muted">Resolve the blocked check above (auto-rechecks when running apps close).</p>';
+      return;
+    }
+
+    const sum = await api('/api/restore/plan', { method: 'POST', body: payload });
+    applyBtn.disabled = false;
+    planHeading.textContent = `Dry-Run Plan (${sum.policy})`;
+
+    const conflictsHtml = !(sum.conflicts && sum.conflicts.length) ? '' : `
+      <h2 class="sub-heading">Diverged Conflicts (${sum.conflicts.length})</h2>
+      <table class="tbl"><thead><tr><th>File</th><th>Reason</th><th>Turns / Steps</th><th>Action</th></tr></thead><tbody>` +
+      sum.conflicts.map(c => `<tr>
+        <td data-label="File"><code>${esc(c.rel)}</code></td>
+        <td data-label="Reason">${esc(c.reason)}</td>
+        <td data-label="Turns / Steps">Live: ${c.live_turns || '?'} · Archive: ${c.archive_turns || '?'}</td>
+        <td data-label="Action">
+          <select class="conflict-ovr" data-rel="${esc(c.rel)}">
+            <option value="">Default (${esc(c.suggested)})</option>
+            <option value="live" ${state.conflictChoices[c.rel] === 'live' ? 'selected' : ''}>Keep Live</option>
+            <option value="archive" ${state.conflictChoices[c.rel] === 'archive' ? 'selected' : ''}>Use Archive</option>
+          </select>
+        </td>
+      </tr>`).join('') + '</tbody></table>';
+
+    const rootsHtml = (sum.plan || []).map(rp => `<div class="plan-root-row">
+      <strong>${esc(appPretty(rp.Profile))}</strong>
+      ${ICO.arrowRight}
+      <code>${esc(rp.Dir)}</code>
+      <span class="muted num">(+${(rp.Add || []).length} add, ${(rp.Replace || []).length} update, ${(rp.Identical || []).length} identical, ${(rp.Kept || []).length} kept)</span>
+    </div>`).join('');
+
+    planEl.innerHTML = `
+      <div class="summary-strip">
+        <div class="stat-pair"><strong>+${sum.added}</strong><span class="muted">add</span></div>
+        <div class="stat-pair"><strong>${sum.updated}</strong><span class="muted">update</span></div>
+        <div class="stat-pair"><strong>${sum.identical}</strong><span class="muted">identical</span></div>
+        <div class="stat-pair"><strong>${sum.kept}</strong><span class="muted">kept live</span></div>
+      </div>
+      ${rootsHtml}
+      ${conflictsHtml}`;
+
+    planEl.querySelectorAll('.conflict-ovr').forEach(sel => {
+      sel.onchange = () => {
+        if (sel.value) state.conflictChoices[sel.dataset.rel] = sel.value;
+        else delete state.conflictChoices[sel.dataset.rel];
+        runPreflightAndPlan();
+      };
+    });
+  } catch (err) {
+    planEl.innerHTML = `<div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>`;
+  }
+}
+
+document.getElementById('applyRestoreBtn').onclick = () => {
+  const payload = {
+    archive: state.currentArchive.path,
+    sessions: Array.from(state.restoreSelected),
+    targets: Object.assign({}, state.defaultTargets, state.destTargets),
+    policy: document.getElementById('conflictPolicySelect').value,
+    conflict_choices: state.conflictChoices,
+  };
+  runJobModal('Applying Restore', '/api/restore/apply', payload, sum => {
+    showModal('Restore Complete', `
+      <div class="summary-strip">
+        <div class="stat-pair"><strong>+${sum.added}</strong><span class="muted">added</span></div>
+        <div class="stat-pair"><strong>${sum.updated}</strong><span class="muted">updated</span></div>
+        <div class="stat-pair"><strong>${sum.identical}</strong><span class="muted">identical</span></div>
+        <div class="stat-pair"><strong>${sum.kept}</strong><span class="muted">kept live</span></div>
+      </div>
+      ${sum.journal ? `<p><strong>Rollback Journal:</strong> <code>${esc(sum.journal)}</code></p>` : ''}
+      ${(sum.quarantine && sum.quarantine.length) ? `<p><strong>Quarantine:</strong> <code>${esc(sum.quarantine.join(', '))}</code></p>` : ''}
+      <p class="muted num">Completed in ${(sum.elapsed_ms / 1000).toFixed(1)}s</p>
+    `, [{ label: 'Done', cls: 'btn-primary', onClick: () => { closeModal(); showRestoreStep('restoreStepArchive'); } }]);
+  });
+};
+
+// ---- HOSTTIER VPC VIEW
+
+function renderRemoteForm() {
+  const r = (state.config && state.config.remote) || {};
+  document.getElementById('remEnabled').checked = !!r.enabled;
+  document.getElementById('remHost').value = r.host || '';
+  document.getElementById('remPort').value = r.port || 22;
+  document.getElementById('remUser').value = r.user || '';
+  document.getElementById('remAuth').value = r.auth || 'password';
+  document.getElementById('remKeyPath').value = r.key_path || '';
+  document.getElementById('remDir').value = r.remote_dir || '/backups/sessionbridge';
+  document.getElementById('remEncrypt').checked = !!r.encrypt;
+  document.getElementById('remKeepLast').value = r.keep_last || 0;
+  document.getElementById('remPwSaved').classList.toggle('hidden', !(state.secrets && state.secrets.has_remote_password));
+  document.getElementById('remArchPwSaved').classList.toggle('hidden', !(state.secrets && state.secrets.has_archive_passphrase));
+}
+
+async function saveRemoteConfig() {
+  const cfg = Object.assign({}, state.config);
+  cfg.remote = {
+    enabled: document.getElementById('remEnabled').checked,
+    provider: 'HOSTTIER',
+    protocol: 'sftp',
+    host: document.getElementById('remHost').value.trim(),
+    port: parseInt(document.getElementById('remPort').value, 10) || 22,
+    user: document.getElementById('remUser').value.trim(),
+    auth: document.getElementById('remAuth').value,
+    key_path: document.getElementById('remKeyPath').value.trim(),
+    remote_dir: document.getElementById('remDir').value.trim() || '/backups/sessionbridge',
+    encrypt: document.getElementById('remEncrypt').checked,
+    keep_last: parseInt(document.getElementById('remKeepLast').value, 10) || 0,
+  };
+  const body = { config: cfg };
+  const pw = document.getElementById('remPassword').value;
+  const apw = document.getElementById('remArchPass').value;
+  if (pw) body.remote_password = pw;
+  if (apw) body.archive_passphrase = apw;
+  const res = await api('/api/config', { method: 'PUT', body });
+  state.config = res.config;
+  state.secrets = res.secrets;
+  document.getElementById('remPassword').value = '';
+  document.getElementById('remArchPass').value = '';
+  renderRemoteForm();
+}
+
+document.getElementById('saveRemoteBtn').onclick = async () => {
+  await saveRemoteConfig();
+  document.getElementById('remoteTestBadge').textContent = 'Saved';
+  notify('HostTier VPC settings saved.', 'ok');
+};
+
+document.getElementById('testRemoteBtn').onclick = async () => {
+  await saveRemoteConfig();
+  const badge = document.getElementById('remoteTestBadge');
+  badge.textContent = 'Testing connection…';
+  try {
+    const res = await api('/api/remote/test', { method: 'POST' });
+    badge.innerHTML = `<span class="tag tag-ok num">Connected (${res.latency_ms} ms · writable=${res.writable})</span>`;
+    loadRemoteList();
+  } catch (err) {
+    badge.innerHTML = `<span class="tag tag-err">${esc(err.message)}</span>`;
+  }
+};
+
+document.getElementById('refreshRemoteListBtn').onclick = loadRemoteList;
+
+async function loadRemoteList() {
+  const el = document.getElementById('remoteArchivesTable');
+  if (!state.config || !state.config.remote || !state.config.remote.host) {
+    el.innerHTML = renderEmptyState(
+      ICO.cloud,
+      'HostTier VPC not configured',
+      'Enter your HostTier VPC host, SSH port, username, and credentials above, then test connection.'
+    );
+    return;
+  }
+  el.innerHTML = '<p class="muted">Listing HostTier VPC archives…</p>';
+  try {
+    const res = await api('/api/archives?source=remote');
+    const list = res.remote || [];
+    if (!list.length) {
+      el.innerHTML = renderEmptyState(
+        ICO.cloud,
+        'No remote archives yet',
+        'Enable "Upload to HostTier VPC" when creating a backup to sync archives to your shared remote folder.'
+      );
+      return;
+    }
+    el.innerHTML = `<table class="tbl"><thead><tr><th>Name</th><th>Size</th><th>Modified</th><th>Encryption</th></tr></thead><tbody>` +
+      list.map(r => `<tr>
+        <td data-label="Name"><code>${esc(r.name)}</code></td>
+        <td data-label="Size">${fmtSize(r.size)}</td>
+        <td data-label="Modified">${fmtDate(r.mod_time)}</td>
+        <td data-label="Encryption">${r.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : 'Plain'}</td>
+      </tr>`).join('') +
+      '</tbody></table>';
+  } catch (err) {
+    el.innerHTML = `<div class="danger-banner panel-notice">${ICO.danger}<div>${esc(err.message)}</div></div>`;
+  }
+}
+
+// ---- HISTORY & ROLLBACK VIEW
+
+document.getElementById('refreshHistoryBtn').onclick = loadHistory;
+document.getElementById('cleanQuarantineBtn').onclick = async () => {
+  const preview = await api('/api/clean', { method: 'POST', body: { older_than_days: 7, yes: false } });
+  if (!preview.items || !preview.items.length) {
+    notify('No quarantine folders or pre-restore archives older than 7 days.', 'ok');
+    return;
+  }
+  showModal('Clean Old Quarantine', `<p>Delete ${preview.items.length} quarantine/pre-restore item(s) older than 7 days, freeing <strong>${fmtSize(preview.total_bytes)}</strong>?</p>`, [
+    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+    { label: 'Delete Permanently', cls: 'btn-danger', onClick: async () => {
+      const done = await api('/api/clean', { method: 'POST', body: { older_than_days: 7, yes: true } });
+      closeModal();
+      notify(`Removed ${done.removed} item(s).`, 'ok');
+      loadHistory();
+    } },
+  ], { danger: true });
+};
+
+async function loadHistory() {
+  const res = await api('/api/history');
+  const jEl = document.getElementById('journalsList');
+  const hEl = document.getElementById('historyTable');
+
+  const journals = res.journals || [];
+  jEl.innerHTML = !journals.length
+    ? renderEmptyState(ICO.history, 'No rollback journals recorded', 'Restore operations automatically write a rollback journal so replaced files stay reversible.')
+    : `<table class="tbl"><thead><tr><th>Time</th><th>Archive</th><th>Changes</th><th>Action</th></tr></thead><tbody>` +
+      journals.map(j => `<tr>
+        <td data-label="Time">${fmtDate(j.timestamp)}</td>
+        <td data-label="Archive"><code>${esc(j.archive)}</code></td>
+        <td data-label="Changes">${j.moves} moves · ${j.added} added · ${j.db_restores} DB(s)</td>
+        <td data-label="Action"><button class="btn btn-sm btn-secondary rb-btn" type="button" data-j="${esc(j.path)}">Rollback…</button></td>
+      </tr>`).join('') + '</tbody></table>';
+
+  jEl.querySelectorAll('.rb-btn').forEach(btn => {
+    btn.onclick = async () => {
+      const dry = await api('/api/rollback', { method: 'POST', body: { journal: btn.dataset.j, yes: false } });
+      showModal('Rollback Restore', `
+        <p>Reverse the restore recorded in <code>${esc(btn.dataset.j)}</code>?</p>
+        <div class="summary-strip">
+          <div class="stat-pair"><strong>${dry.moves_undone}</strong><span class="muted">moves to undo</span></div>
+          <div class="stat-pair"><strong>${dry.added_moved}</strong><span class="muted">added to move aside</span></div>
+          <div class="stat-pair"><strong>${dry.dbs_restored}</strong><span class="muted">DB snapshots</span></div>
+        </div>
+      `, [
+        { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+        { label: 'Apply Rollback', cls: 'btn-primary', onClick: () => {
+          runJobModal('Rolling Back Restore', '/api/rollback', { journal: btn.dataset.j, yes: true }, r => {
+            showModal('Rollback Complete', `<p>Reversed ${r.moves_undone} move(s) and restored ${r.dbs_restored} database snapshot(s).</p>`, [{ label: 'OK', cls: 'btn-primary', onClick: () => { closeModal(); loadHistory(); } }]);
+          });
+        } },
+      ]);
+    };
+  });
+
+  const ents = res.entries || [];
+  hEl.innerHTML = !ents.length
+    ? renderEmptyState(ICO.history, 'No operation log entries', 'Backups, restores, verifications, and session deletions will appear here.')
+    : `<table class="tbl"><thead><tr><th>Time</th><th>Operation</th><th>Status</th><th>Target</th><th>Details</th></tr></thead><tbody>` +
+      ents.map(e => `<tr>
+        <td data-label="Time">${fmtDate(e.timestamp)}</td>
+        <td data-label="Operation">${esc(e.kind)}</td>
+        <td data-label="Status"><span class="tag ${e.status === 'ok' ? 'tag-ok' : 'tag-err'}">${esc(e.status)}</span></td>
+        <td data-label="Target"><code>${esc(e.archive || e.remote || e.journal || '')}</code></td>
+        <td data-label="Details" class="muted">${e.error ? esc(e.error) : (e.size_bytes ? fmtSize(e.size_bytes) : '')}</td>
+      </tr>`).join('') + '</tbody></table>';
+}
+
+// ---- PATHS & PRESETS VIEW
+
+function renderSettings() {
+  if (!state.config) return;
+  document.getElementById('prefUIMode').value = state.config.ui_mode || 'gui';
+  document.getElementById('prefTempDir').value = state.config.temp_dir || '';
+
+  const rootsEl = document.getElementById('rootsList');
+  rootsEl.innerHTML = `<div class="roots-stack">${state.profiles.map(p => p.roots.map(r => {
+    const key = `${p.name}.${r.id}`;
+    const ov = (state.config.overrides && state.config.overrides[key]) || '';
+    return `<div class="dest-row">
+      <label class="field-label">${esc(appPretty(p.name))} (${esc(r.id)})</label>
+      <div class="input-group grow">
+        <input type="text" class="ov-inp" data-key="${esc(key)}" value="${esc(ov)}" placeholder="${esc(r.path || '(not detected)')}">
+        <button class="btn btn-sm btn-secondary ov-browse" type="button" data-key="${esc(key)}">Browse</button>
+      </div>
+    </div>`;
+  }).join('')).join('')}</div>`;
+
+  rootsEl.querySelectorAll('.ov-browse').forEach(btn => {
+    btn.onclick = () => {
+      const inp = btn.closest('.dest-row')?.querySelector('.ov-inp');
+      if (inp) pickFolder(inp.value || inp.placeholder, p => { inp.value = p; });
+    };
+  });
+
+  const pmEl = document.getElementById('pathMapList');
+  const pairs = state.config.pathmap || [];
+  pmEl.innerHTML = !pairs.length
+    ? renderEmptyState(ICO.sliders, 'No PathMap pairs configured', 'Map a Windows project directory to its matching Omarchy Linux path below for automatic cross-OS restore targets.')
+    : `<table class="tbl"><thead><tr><th>Windows</th><th>Omarchy Linux</th><th>Action</th></tr></thead><tbody>` +
+      pairs.map((p, i) => `<tr>
+        <td data-label="Windows"><code>${esc(p.windows)}</code></td>
+        <td data-label="Omarchy Linux"><code>${esc(p.linux)}</code></td>
+        <td data-label="Action"><button class="btn btn-sm btn-ghost pm-del" type="button" data-i="${i}">Remove</button></td>
+      </tr>`).join('') +
+      '</tbody></table>';
+  pmEl.querySelectorAll('.pm-del').forEach(btn => {
+    btn.onclick = async () => {
+      const next = (state.config.pathmap || []).filter((_, i) => i !== Number(btn.dataset.i));
+      const res = await api('/api/pathmap', { method: 'POST', body: { replace: true, pairs: next } });
+      state.config.pathmap = res.pathmap;
+      renderSettings();
+    };
+  });
+
+  const prEl = document.getElementById('presetsList');
+  const presets = Object.values(state.config.presets || {});
+  prEl.innerHTML = !presets.length
+    ? renderEmptyState(ICO.sliders, 'No saved presets yet', 'Save a named backup preset below to add one-click run buttons to the Sessions &amp; Back up header.')
+    : presets.map(p => `<div class="check-item">
+      <div class="check-item-main">
+        <div><strong>${esc(p.name)}</strong> · ${p.upload ? 'Local + HostTier VPC' : 'Local'} · ${p.verify ? 'Verify' : 'No verify'}</div>
+      </div>
+      <div class="check-item-actions">
+        <button class="btn btn-sm btn-primary pr-run" type="button" data-name="${esc(p.name)}">Run</button>
+        <button class="btn btn-sm btn-ghost pr-del" type="button" data-name="${esc(p.name)}">Delete</button>
+      </div>
+    </div>`).join('');
+  prEl.querySelectorAll('.pr-run').forEach(b => {
+    b.onclick = () => runJobModal(`Running Preset: ${b.dataset.name}`, '/api/presets/run', { name: b.dataset.name }, showBackupResult);
+  });
+  prEl.querySelectorAll('.pr-del').forEach(b => {
+    b.onclick = async () => {
+      const res = await api('/api/presets', { method: 'POST', body: { delete: b.dataset.name } });
+      state.config.presets = res.presets;
+      populateBackupControls();
+      renderSettings();
+    };
+  });
+}
+
+document.getElementById('addPathMapBtn').onclick = async () => {
+  const windows = document.getElementById('pmWin').value.trim();
+  const linux = document.getElementById('pmLin').value.trim();
+  if (!windows || !linux) return;
+  const res = await api('/api/pathmap', { method: 'POST', body: { windows, linux } });
+  state.config.pathmap = res.pathmap;
+  document.getElementById('pmWin').value = '';
+  document.getElementById('pmLin').value = '';
+  renderSettings();
+  notify('PathMap pair added.', 'ok');
+};
+
+document.getElementById('addPresetBtn').onclick = async () => {
+  const name = document.getElementById('presetName').value.trim();
+  if (!name) return;
+  const preset = {
+    name,
+    direction: 'backup',
+    dest: document.getElementById('backupDestInput').value.trim() || state.config.dest,
+    upload: document.getElementById('presetUpload').checked,
+    verify: document.getElementById('presetVerify').checked,
+  };
+  const res = await api('/api/presets', { method: 'POST', body: { preset } });
+  state.config.presets = res.presets;
+  document.getElementById('presetName').value = '';
+  populateBackupControls();
+  renderSettings();
+  notify(`Preset "${name}" saved.`, 'ok');
+};
+
+document.getElementById('saveSettingsBtn').onclick = async () => {
+  const cfg = Object.assign({}, state.config);
+  cfg.ui_mode = document.getElementById('prefUIMode').value;
+  cfg.temp_dir = document.getElementById('prefTempDir').value.trim();
+  cfg.dest = document.getElementById('backupDestInput').value.trim() || cfg.dest;
+  const overrides = {};
+  document.querySelectorAll('.ov-inp').forEach(inp => {
+    const v = inp.value.trim();
+    if (v) overrides[inp.dataset.key] = v;
+  });
+  cfg.overrides = overrides;
+  const res = await api('/api/config', { method: 'PUT', body: { config: cfg } });
+  state.config = res.config;
+  notify('Settings saved.', 'ok');
+};
+
+bootstrap().catch(err => {
+  showModal('Startup Error', `<div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>`, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }]);
+});

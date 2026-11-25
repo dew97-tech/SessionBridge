@@ -148,3 +148,103 @@ func TestBackupScreenFlow(t *testing.T) {
 		t.Fatal("n should return to the list")
 	}
 }
+
+func TestBatchDestPolicyFilterAndSwitchToGUI(t *testing.T) {
+	p1 := t.TempDir()
+	p2 := t.TempDir()
+	m := newModel(Config{Dest: t.TempDir()})
+	m.width, m.height = 120, 30
+	s1 := archive.SessionEntry{Key: "claude-code:s1", Profile: "claude-code", Title: "One", Project: "projA", ProjectPath: p1}
+	s2 := archive.SessionEntry{Key: "claude-code:s2", Profile: "claude-code", Title: "Two", Project: "projA", ProjectPath: p1}
+	s3 := archive.SessionEntry{Key: "antigravity:s3", Profile: "antigravity", Title: "Three", Project: "projB", ProjectPath: p2}
+	m.archive = &archiveInfo{path: "x", m: &archive.Manifest{OS: runtime.GOOS, Sessions: []archive.SessionEntry{s1, s2, s3}}}
+	m.restore = pane{tree: NewTree([]Item{
+		{Key: s1.Key, Profile: s1.Profile, Title: s1.Title, Project: s1.Project, ProjectPath: p1},
+		{Key: s2.Key, Profile: s2.Profile, Title: s2.Title, Project: s2.Project, ProjectPath: p1},
+		{Key: s3.Key, Profile: s3.Profile, Title: s3.Title, Project: s3.Project, ProjectPath: p2},
+	})}
+	m.tab, m.phase = tabRestore, phBrowse
+
+	// App filter chip "2" isolates claude-code; "0" resets.
+	m = press(m, "2")
+	if len(m.restore.tree.Lines()) != 1 {
+		t.Fatalf("expected 1 group under claude-code filter, got %d", len(m.restore.tree.Lines()))
+	}
+	m = press(m, "0", "a") // clear filter, select all
+	m = press(m, "r")      // open phDest
+	if m.phase != phDest || len(m.dest) != 3 {
+		t.Fatalf("expected phDest with 3 rows, got phase=%v len=%d", m.phase, len(m.dest))
+	}
+
+	// Manually pick folder on row 0, then 'p' applies to s2 (same SourceProject) but not s3.
+	target := t.TempDir()
+	m.targets[m.dest[0].Key] = target
+	m = press(m, "p")
+	if m.targets[s2.Key] != target || m.targets[s3.Key] == target {
+		t.Fatalf("batch same-project apply unexpected: %+v", m.targets)
+	}
+	// 'A' applies to all.
+	m = press(m, "A")
+	if m.targets[s3.Key] != target {
+		t.Fatalf("apply-all did not set s3: %+v", m.targets)
+	}
+	// 'c' cycles conflict policy.
+	m = press(m, "c")
+	if m.policy != "keep-newer" {
+		t.Fatalf("expected keep-newer after c, got %q", m.policy)
+	}
+
+	// 'g' switches to Desktop GUI.
+	m = press(m, "esc", "g")
+	if !m.switchToGUI {
+		t.Fatal("expected g to trigger switchToGUI")
+	}
+}
+
+func TestDeleteSessionDoubleWarningTUI(t *testing.T) {
+	m := newModel(Config{Dest: t.TempDir()})
+	m.width, m.height = 120, 30
+	it := Item{
+		Key: "claude-code:s1", Profile: "claude-code", Title: "Refactor auth",
+		Project: "api", ProjectPath: "/home/u/api", PrimaryPath: "/home/u/.claude/projects/api/s1.jsonl",
+		MessageCount: 14, Updated: time.Now(), Size: 4096,
+	}
+	m.backup = pane{tree: NewTree([]Item{it})}
+	m.tab, m.phase = tabBackup, phBrowse
+
+	// Open project group, move onto session, press 'D' -> Warning 1.
+	m = press(m, "enter", "down", "D")
+	if m.phase != phDelete1 {
+		t.Fatalf("expected phDelete1, got %v", m.phase)
+	}
+	v1 := m.View()
+	if !strings.Contains(v1, "Warning 1 of 2") || !strings.Contains(v1, "Refactor auth") || !strings.Contains(v1, "14") {
+		t.Fatalf("missing details in warning 1:\n%s", v1)
+	}
+
+	// Cancel from Warning 1 returns to browse.
+	m = press(m, "n")
+	if m.phase != phBrowse {
+		t.Fatalf("expected n to cancel back to phBrowse, got %v", m.phase)
+	}
+
+	// Proceed to Warning 2 -> requires typing DELETE.
+	m = press(m, "D", "y")
+	if m.phase != phDelete2 {
+		t.Fatalf("expected phDelete2, got %v", m.phase)
+	}
+	v2 := m.View()
+	if !strings.Contains(v2, "IRREVERSIBLE") || !strings.Contains(v2, "DELETE") {
+		t.Fatalf("missing irreversible warning in step 2:\n%s", v2)
+	}
+	// Wrong input keeps phDelete2 and sets status hint.
+	m = press(m, "wrong", "enter")
+	if m.phase != phDelete2 || !strings.Contains(m.status, "DELETE") {
+		t.Fatalf("expected wrong text to remain on phDelete2, got phase=%v status=%q", m.phase, m.status)
+	}
+	// Esc cancels safely.
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if next.(model).phase != phBrowse {
+		t.Fatalf("expected esc to cancel phDelete2, got %v", next.(model).phase)
+	}
+}

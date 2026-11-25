@@ -1,6 +1,6 @@
 # SessionBridge
 
-Go CLI + terminal UI (Bubble Tea) that backs up and restores local chat state for Claude Desktop, Claude Code and Antigravity (App, IDE, CLI) on **Windows 11 and Omarchy (Arch Linux)**. The owner dual-boots and loses conversations when switching OS. The core promises are: never overwrite a newer thread, and restore each conversation into the project folder the user picks.
+Go CLI + Dual UI (Embedded Pure-Go Desktop GUI ⇄ Bubble Tea TUI toggle) that backs up, restores, and syncs local chat state for Claude Desktop, Claude Code and Antigravity (App, IDE, CLI) on **Windows 11 and Omarchy (Arch Linux)**. The owner dual-boots and loses conversations when switching OS. The core promises are: never overwrite a newer/richer thread silently, and restore each conversation into the project folder the user picks.
 
 Formerly `chatvault` (renamed and moved here 2026-11-20). See `README.md` for usage and the safety model, and `phase0/PHASE0.md` for the Omarchy runbook.
 
@@ -22,18 +22,20 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 - Secrets never go into archives: the `profile.Sensitive` files, redacted JSON keys, and the redacted `state.vscdb` rows. Restore puts the target machine's own values back.
 - Restore never deletes. Replaced files go to `.sessionbridge-prerestore-<ts>/` next to the app's data. Older ones are named `.chatvault-prerestore-*`; `restore.Leftovers` lists both.
 
-## Restore rules (internal/restore)
+## Restore & Sync rules (internal/restore, internal/remote, internal/config)
 
 - **Whole profiles:** same OS only. Takes a full safety backup, then makes the selected files exactly match the archive.
 - **Selected sessions:** either OS. Only adds or updates. No full safety backup (quarantine covers it).
-- `shouldReplace`: keeps the live file if it is more than 2s newer. For SQLite, the later of `.db` and `-wal` counts.
-- A kept Antigravity conversation also keeps its live row in `conversation_summaries.db`. Rows are upserted in one transaction per DB.
-- Running apps are checked before planning and again right before the swap.
+- **Conflict policies (`internal/restore/conflict.go`):** `smart` (default: SHA-256 identical skip + semantic UTC timestamp + turn/step-count guardrail), `keep-newer`, `keep-richer`, `skip-existing`, `prefer-archive`.
+- A kept Antigravity conversation also keeps its live row in `conversation_summaries.db`. Rows are upserted in one transaction per DB, and `DBSnapshots` are restored in reverse if a later DB or swap fails.
+- **Rollback (`internal/restore/rollback.go`):** `restore-<ts>.journal.json` tracks moves, newly added files, and `db_snapshots` for `sessionbridge rollback`.
+- Running apps are checked before planning (`Preflight`) and again right before the swap.
+- **Secrets (`secrets.json`, `0600`):** holds `remote_password`, `remote_key_passphrase`, and `archive_passphrase` for HostTier VPC SFTP sync (`internal/remote`). Never archived and never returned in plaintext over the GUI API.
 - Path rewriting (`internal/pathmap`):
   - `Targets[sessionKey]` (the folder the user picked) relocates paths under the session's `ProjectPath`.
   - Other paths go through the config `pathmap`. Unmapped paths are kept, with a warning.
   - Claude Code transcripts move to `projects/<ProjectDir(new cwd)>/`, rewriting only the top-level `cwd`/`relocatedCwd`/`trackingPath` fields.
-  - Conversation `.db`/`.pb` contents are never rewritten.
+  - Antigravity protobuf workspace URIs (`raw_summary` & `trajectory_metadata_blob`) are rewritten in `internal/pathmap/protobuf.go`.
 - The archive's recorded root path is used only on the same OS and inside the home folder.
 
 ## Verified facts (Windows, 2026-11-20)

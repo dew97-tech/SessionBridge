@@ -1,7 +1,8 @@
-// Command sessionbridge backs up and restores Claude Desktop / Claude Code / Antigravity local state.
+// Command sessionbridge backs up, restores, and syncs Claude Desktop / Claude Code / Antigravity local state.
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,72 +12,53 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 
-	"sessionbridge/internal/archive"
+	"sessionbridge/internal/app"
 	"sessionbridge/internal/backup"
 	"sessionbridge/internal/catalog"
-	"sessionbridge/internal/pathmap"
+	"sessionbridge/internal/config"
+	"sessionbridge/internal/gui"
 	"sessionbridge/internal/proc"
-	"sessionbridge/internal/profile"
+	"sessionbridge/internal/progress"
 	"sessionbridge/internal/restore"
 	"sessionbridge/internal/tui"
-	"sessionbridge/internal/version"
 )
 
-const usage = `sessionbridge ` + backup.ToolVersion + ` — back up and restore local AI-app state
+const usage = `sessionbridge ` + backup.ToolVersion + ` — back up, restore, and sync local AI-app state
 
 usage:
-  sessionbridge                                     open the terminal UI (select sessions with checkboxes)
+  sessionbridge [--gui | --tui] [--no-open] [--listen ADDR]  open Desktop UI (default) or Terminal UI (toggle anytime)
   sessionbridge discover [--json]                   show what would be backed up and whether apps run
   sessionbridge sessions [--profile a,b] [--json]   list individual sessions and their keys
-  sessionbridge backup   [--profile a,b | --session k1,k2] [--optional] [--dest DIR]
+  sessionbridge delete-session KEY [--yes]          permanently delete one local session (dry run without --yes)
+  sessionbridge backup   [--profile a,b | --session k1,k2] [--optional] [--dest DIR] [--verify] [--upload]
   sessionbridge list     [--dest DIR]
   sessionbridge verify   ARCHIVE
-  sessionbridge restore  ARCHIVE [--profile a,b | --session k1,k2 [--to FOLDER]] [--yes]
-                     whole profiles: clean restore; --session: add/update only those sessions
-                     (dry run without --yes; same OS only)
+  sessionbridge restore  ARCHIVE [--profile a,b | --session k1,k2 [--to FOLDER]] [--on-conflict POLICY] [--yes]
+  sessionbridge rollback [JOURNAL] [--yes]          undo a restore using its journal (dry run without --yes)
+  sessionbridge clean    [--older-than 7d] [--yes]  remove old quarantine folders and pre-restore archives
+  sessionbridge history  [--limit 30]               show past backup/restore/verify/rollback operations
+  sessionbridge doctor                              check OS, app folders, running processes, and HostTier VPC
+  sessionbridge run      PRESET                     run a named backup preset from config.json
+  sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME
+  sessionbridge install-desktop                     create an Omarchy .desktop launcher or Windows Start Menu shortcut
 
-profiles: claude-desktop, claude-code, antigravity, antigravity-ide, antigravity-cli
-config:   %s
-          keys: dest, optional, overrides{"<profile>.<root>": "path"},
-                pathmap[{"windows": "G:\\Work", "linux": "/home/me/work"}] (needed to restore across OSes)
+conflict policies: smart (default), keep-newer, keep-richer, skip-existing, prefer-archive
+profiles:          claude-desktop, claude-code, antigravity, antigravity-ide, antigravity-cli
+config:            %s
 `
 
-type config struct {
-	Dest      string            `json:"dest"`
-	Optional  bool              `json:"optional"`
-	Overrides map[string]string `json:"overrides"`
-	PathMap   pathmap.Map       `json:"pathmap"` // [{"windows": "G:\\Work", "linux": "/home/me/work"}]
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
-func configPath() string {
-	d, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(d, "sessionbridge", "config.json")
-}
-
-func loadConfig(path string) (config, error) {
-	home, _ := os.UserHomeDir()
-	c := config{Dest: filepath.Join(home, "sessionbridge-backups"), Overrides: map[string]string{}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
-	}
-	if err != nil {
-		return c, err
-	}
-	if err := json.Unmarshal(b, &c); err != nil {
-		return c, fmt.Errorf("%s: %w", path, err)
-	}
-	if c.Overrides == nil {
-		c.Overrides = map[string]string{}
-	}
-	return c, nil
-}
-
-// parse accepts flags before or after positional arguments.
 func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for {
@@ -91,53 +73,91 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-func splitList(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fe := app.FriendlyError(err)
+		fmt.Fprintln(os.Stderr, "error:", fe.Summary)
+		if fe.Hint != "" {
+			fmt.Fprintln(os.Stderr, "hint:", fe.Hint)
+		}
 		os.Exit(1)
 	}
 }
 
 func run(args []string) error {
-	if len(args) == 0 || args[0] == "ui" {
-		cfg, err := loadConfig(configPath())
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		fmt.Printf(usage, config.DefaultPath())
+		return nil
+	}
+
+	if len(args) == 0 || args[0] == "ui" || args[0] == "gui" || args[0] == "tui" || args[0] == "--gui" || args[0] == "--tui" || args[0] == "--no-open" || args[0] == "--listen" {
+		uiFS := flag.NewFlagSet("ui", flag.ContinueOnError)
+		noOpen := uiFS.Bool("no-open", false, "do not auto-launch browser window")
+		listenAddr := uiFS.String("listen", "", "GUI HTTP listen address (default 127.0.0.1:0)")
+		cfgPath := uiFS.String("config", config.DefaultPath(), "config file")
+		wantGUI := uiFS.Bool("gui", false, "launch Desktop GUI")
+		wantTUI := uiFS.Bool("tui", false, "launch Terminal UI")
+		var flagArgs []string
+		modeOverride := ""
+		if len(args) > 0 {
+			switch args[0] {
+			case "gui", "--gui":
+				modeOverride = config.UIModeGUI
+				flagArgs = args[1:]
+			case "tui", "--tui":
+				modeOverride = config.UIModeTUI
+				flagArgs = args[1:]
+			case "ui":
+				flagArgs = args[1:]
+			default:
+				flagArgs = args
+			}
+		}
+		if _, err := parse(uiFS, flagArgs); err != nil {
+			return err
+		}
+		if *wantGUI {
+			modeOverride = config.UIModeGUI
+		} else if *wantTUI {
+			modeOverride = config.UIModeTUI
+		}
+		svc, err := app.New(*cfgPath)
 		if err != nil {
 			return err
 		}
-		return tui.Run(tui.Config{Dest: cfg.Dest, Overrides: cfg.Overrides, PathMap: cfg.PathMap})
+		mode := svc.Config().EffectiveUIMode()
+		if modeOverride != "" {
+			mode = modeOverride
+		}
+		return runUILoop(svc, mode, gui.Options{ListenAddr: *listenAddr, NoOpen: *noOpen})
 	}
-	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Printf(usage, configPath())
-		return nil
-	}
+
 	cmd, args := args[0], args[1:]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	cfgPath := fs.String("config", configPath(), "config file")
+	cfgPath := fs.String("config", config.DefaultPath(), "config file")
 	dest := fs.String("dest", "", "backup directory (default from config, else ~/sessionbridge-backups)")
 	profiles := fs.String("profile", "", "comma-separated profiles (default: all found)")
 	optional := fs.Bool("optional", false, "include optional data (LevelDB caches, browser recordings, MCP caches)")
-	yes := fs.Bool("yes", false, "apply (restore)")
+	yes := fs.Bool("yes", false, "apply mutating action (restore, rollback, clean)")
 	asJSON := fs.Bool("json", false, "JSON output (discover, sessions)")
 	sessions := fs.String("session", "", "comma-separated session keys (see `sessionbridge sessions`)")
 	to := fs.String("to", "", "restore: project folder on this machine for every --session")
+	policy := fs.String("on-conflict", "", "conflict policy: smart, keep-newer, keep-richer, skip-existing, prefer-archive")
+	upload := fs.Bool("upload", false, "backup: upload archive to HostTier VPC after completion")
+	verify := fs.Bool("verify", false, "backup: verify SHA-256 checksums immediately after packing")
+	olderThan := fs.Duration("older-than", 7*24*time.Hour, "clean: remove leftovers older than duration")
+	limit := fs.Int("limit", 30, "history: max entries to show")
+
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	cfg, err := loadConfig(*cfgPath)
+
+	svc, err := app.New(*cfgPath)
 	if err != nil {
 		return err
 	}
+	cfg := svc.Config()
 	if *dest != "" {
 		cfg.Dest = *dest
 	}
@@ -145,17 +165,35 @@ func run(args []string) error {
 
 	switch cmd {
 	case "discover":
-		return discover(cfg, *asJSON)
+		return discover(svc, cfg, *asJSON)
 	case "backup":
-		out, m, err := backup.Run(backup.Options{Profiles: splitList(*profiles), Sessions: splitList(*sessions), Dest: cfg.Dest, Optional: cfg.Optional, Overrides: cfg.Overrides, Log: os.Stdout})
+		var verifyPtr *bool
+		if *verify {
+			v := true
+			verifyPtr = &v
+		}
+		sum, err := svc.RunBackup(context.Background(), app.BackupRequest{
+			Profiles: splitList(*profiles),
+			Sessions: splitList(*sessions),
+			Dest:     cfg.Dest,
+			Optional: cfg.Optional,
+			Verify:   verifyPtr,
+			Upload:   *upload,
+		}, cliProgress())
 		if err != nil {
 			return err
 		}
-		st, _ := os.Stat(out)
-		fmt.Printf("\nwrote %s (%d files, %.1f MB)\n", out, len(m.Files), float64(st.Size())/1e6)
+		fmt.Printf("\nwrote %s (%d files, %.1f MB", sum.ArchivePath, sum.FilesCount, float64(sum.SizeBytes)/1e6)
+		if sum.Verified {
+			fmt.Print(", verified")
+		}
+		if sum.RemoteUploaded != "" {
+			fmt.Printf(", uploaded to %s", sum.RemoteUploaded)
+		}
+		fmt.Println(")")
 		return nil
 	case "list":
-		return list(cfg.Dest, cfg.Overrides)
+		return list(svc, cfg)
 	case "sessions":
 		procs, _ := proc.List()
 		ss, err := catalog.Scan(catalog.Options{Profiles: splitList(*profiles), Overrides: cfg.Overrides, Procs: procs})
@@ -177,7 +215,7 @@ func run(args []string) error {
 		if len(pos) != 1 {
 			return errors.New("usage: sessionbridge verify ARCHIVE")
 		}
-		m, err := archive.Verify(pos[0])
+		m, err := svc.VerifyArchive(pos[0], cliProgress())
 		if err != nil {
 			return err
 		}
@@ -187,67 +225,312 @@ func run(args []string) error {
 		if len(pos) != 1 {
 			return errors.New("usage: sessionbridge restore ARCHIVE [--profile a,b] [--yes]")
 		}
+		archPath := pos[0]
+		if strings.HasPrefix(archPath, "remote:") {
+			name := strings.TrimPrefix(archPath, "remote:")
+			archPath, err = svc.RemoteDownload(context.Background(), name, cliProgress())
+			if err != nil {
+				return err
+			}
+			fmt.Printf("downloaded and verified %s\n", archPath)
+		}
 		targets := map[string]string{}
 		if *to != "" {
 			for _, k := range splitList(*sessions) {
 				targets[k] = *to
 			}
 		}
-		_, err := restore.Run(restore.Options{Archive: pos[0], Profiles: splitList(*profiles), Sessions: splitList(*sessions), Targets: targets, Yes: *yes, PathMap: cfg.PathMap,
-			SafetyDest: filepath.Join(cfg.Dest, "pre-restore"), Overrides: cfg.Overrides, Log: os.Stdout})
-		return err
+		pol := *policy
+		if pol == "" {
+			pol = cfg.EffectiveConflict()
+		}
+		if *yes {
+			sum, err := svc.ApplyRestore(app.RestoreRequest{
+				Archive:  archPath,
+				Profiles: splitList(*profiles),
+				Sessions: splitList(*sessions),
+				Targets:  targets,
+				Policy:   pol,
+			}, cliProgress())
+			if err != nil {
+				return err
+			}
+			fmt.Print(sum.Log)
+			return nil
+		}
+		sum, err := svc.PlanRestore(app.RestoreRequest{
+			Archive:  archPath,
+			Profiles: splitList(*profiles),
+			Sessions: splitList(*sessions),
+			Targets:  targets,
+			Policy:   pol,
+		}, cliProgress())
+		if err != nil {
+			return err
+		}
+		fmt.Print(sum.Log)
+		return nil
+	case "rollback":
+		jPath := ""
+		if len(pos) > 0 {
+			jPath = pos[0]
+		}
+		res, err := svc.Rollback(jPath, *yes, cliProgress())
+		if err != nil {
+			return err
+		}
+		if !*yes {
+			fmt.Printf("dry run rollback for %s: %d moves to undo, %d added files, %d DB snapshots (re-run with --yes)\n",
+				res.Journal, res.MovesUndone, res.AddedMoved, res.DBsRestored)
+			return nil
+		}
+		fmt.Printf("rolled back %s (%d moves undone, %d DB snapshots restored)\n", res.Journal, res.MovesUndone, res.DBsRestored)
+		return nil
+	case "clean":
+		res, err := svc.CleanLeftovers(*olderThan, *yes)
+		if err != nil {
+			return err
+		}
+		if len(res.Items) == 0 {
+			fmt.Println("nothing to clean")
+			return nil
+		}
+		for _, it := range res.Items {
+			fmt.Printf("  %8.1f MB  %-19s  %s\n", float64(it.Size)/1e6, it.Kind, it.Path)
+		}
+		if !*yes {
+			fmt.Printf("\ndry run: %d item(s) totaling %.1f MB. Re-run with --yes to delete.\n", len(res.Items), float64(res.TotalBytes)/1e6)
+			return nil
+		}
+		fmt.Printf("removed %d item(s), freed %.1f MB\n", res.Removed, float64(res.TotalBytes)/1e6)
+		return nil
+	case "delete-session":
+		if len(pos) != 1 {
+			return errors.New("usage: sessionbridge delete-session KEY [--yes]")
+		}
+		ss, err := svc.ScanSessions(nil)
+		if err != nil {
+			return err
+		}
+		var found *catalog.Session
+		for i := range ss {
+			if ss[i].Key == pos[0] {
+				found = &ss[i]
+				break
+			}
+		}
+		if found == nil {
+			return fmt.Errorf("session %q not found", pos[0])
+		}
+		if !*yes {
+			fmt.Printf("DRY RUN — session would be PERMANENTLY deleted (re-run with --yes to apply):\n")
+			fmt.Printf("  Title:    %s\n  Tool:     %s\n  Path:     %s\n  Messages: %d\n",
+				found.Title, found.Profile, found.PrimaryPath, found.MessageCount)
+			return nil
+		}
+		res, err := svc.DeleteSession(app.DeleteSessionRequest{
+			Key:         pos[0],
+			ConfirmStep: 2,
+			ConfirmText: "DELETE",
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("deleted %q (%s): %d files removed, %d DB rows removed\n",
+			res.Title, res.Profile, res.FilesRemoved, res.DBRowsRemoved)
+		return nil
+	case "history":
+		ents, err := svc.History(*limit)
+		if err != nil {
+			return err
+		}
+		if len(ents) == 0 {
+			fmt.Println("no operation history yet")
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "TIME\tKIND\tSTATUS\tTARGET\tDETAIL")
+		for _, e := range ents {
+			target := filepath.Base(e.Archive)
+			if target == "." || target == "" {
+				target = e.Remote
+			}
+			if target == "" {
+				target = filepath.Base(e.Journal)
+			}
+			det := e.Error
+			if det == "" && e.SizeBytes > 0 {
+				det = fmt.Sprintf("%.1f MB", float64(e.SizeBytes)/1e6)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Timestamp.Local().Format("2006-01-02 15:04"), e.Kind, e.Status, target, det)
+		}
+		return tw.Flush()
+	case "doctor":
+		return doctor(svc)
+	case "run":
+		if len(pos) != 1 {
+			return errors.New("usage: sessionbridge run PRESET")
+		}
+		sum, err := svc.RunPreset(context.Background(), pos[0], cliProgress())
+		if err != nil {
+			return err
+		}
+		fmt.Printf("preset %q complete: %s (%.1f MB)\n", pos[0], sum.ArchivePath, float64(sum.SizeBytes)/1e6)
+		return nil
+	case "remote":
+		return runRemote(svc, pos)
+	case "install-desktop":
+		p, err := gui.InstallDesktop("")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("installed desktop launcher: %s\n", p)
+		return nil
 	}
 	return fmt.Errorf("unknown command %q (try --help)", cmd)
 }
 
-type rootInfo struct {
-	ID    string  `json:"id"`
-	Path  string  `json:"path"`
-	Files int     `json:"files"`
-	MB    float64 `json:"mb"`
-}
-
-type profileInfo struct {
-	Name    string     `json:"name"`
-	Desc    string     `json:"desc"`
-	Version string     `json:"version,omitempty"`
-	Running []string   `json:"running,omitempty"`
-	Roots   []rootInfo `json:"roots"`
-}
-
-func discover(cfg config, asJSON bool) error {
-	procs, perr := proc.List()
-	versions := version.Detect(procs)
-	var out []profileInfo
-	for _, p := range profile.All() {
-		pi := profileInfo{Name: p.Name, Desc: p.Desc, Version: versions[p.Name], Running: profile.BusyProcs(p, procs)}
-		for _, r := range p.Roots {
-			ri := rootInfo{ID: r.ID, Path: profile.Resolve(p, r, cfg.Overrides)}
-			if ri.Path != "" {
-				rels, _ := backup.Managed(r, ri.Path, cfg.Optional)
-				var size int64
-				for _, rel := range rels {
-					if st, err := os.Stat(filepath.Join(ri.Path, filepath.FromSlash(rel))); err == nil {
-						size += st.Size()
-					}
-				}
-				ri.Files, ri.MB = len(rels), float64(size)/1e6
+func runUILoop(svc *app.Service, mode string, guiOpts gui.Options) error {
+	for {
+		if mode == config.UIModeGUI {
+			res, err := gui.RunWithOptions(svc, guiOpts)
+			if err != nil {
+				return err
 			}
-			pi.Roots = append(pi.Roots, ri)
+			if !res.SwitchToTUI {
+				return nil
+			}
+			mode = config.UIModeTUI
+			continue
 		}
-		out = append(out, pi)
+		res, err := tui.RunWithService(svc)
+		if err != nil {
+			return err
+		}
+		if !res.SwitchToGUI {
+			return nil
+		}
+		mode = config.UIModeGUI
 	}
+}
+
+func runRemote(svc *app.Service, pos []string) error {
+	if len(pos) == 0 {
+		return errors.New("usage: sessionbridge remote [test | ls | push ARCHIVE | pull NAME]")
+	}
+	ctx := context.Background()
+	switch pos[0] {
+	case "test":
+		res, err := svc.RemoteTest(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("OK: %s:%d dir=%s writable=%v fingerprint=%s latency=%dms\n",
+			res.Host, res.Port, res.RemoteDir, res.Writable, res.Fingerprint, res.LatencyMs)
+		return nil
+	case "ls":
+		list, err := svc.RemoteList(ctx)
+		if err != nil {
+			return err
+		}
+		if len(list) == 0 {
+			fmt.Println("no remote archives")
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "NAME\tMB\tENC\tMODIFIED\tFROM")
+		for _, r := range list {
+			from := ""
+			if r.Manifest != nil {
+				from = r.Manifest.Host + "/" + r.Manifest.OS
+			}
+			fmt.Fprintf(tw, "%s\t%.1f\t%v\t%s\t%s\n", r.Name, float64(r.Size)/1e6, r.Encrypted, r.ModTime.Local().Format("2006-01-02 15:04"), from)
+		}
+		return tw.Flush()
+	case "push":
+		if len(pos) != 2 {
+			return errors.New("usage: sessionbridge remote push ARCHIVE")
+		}
+		rp, err := svc.RemoteUpload(ctx, pos[1], cliProgress())
+		if err != nil {
+			return err
+		}
+		fmt.Printf("uploaded to %s\n", rp)
+		return nil
+	case "pull":
+		if len(pos) != 2 {
+			return errors.New("usage: sessionbridge remote pull REMOTE_NAME")
+		}
+		lp, err := svc.RemoteDownload(ctx, pos[1], cliProgress())
+		if err != nil {
+			return err
+		}
+		fmt.Printf("downloaded and verified: %s\n", lp)
+		return nil
+	default:
+		return fmt.Errorf("unknown remote subcommand %q", pos[0])
+	}
+}
+
+func doctor(svc *app.Service) error {
+	osi := svc.OSInfo()
+	cfg := svc.Config()
+	fmt.Printf("SessionBridge Doctor\n")
+	fmt.Printf("  OS:          %s (%s/%s, host=%s)\n", osi.PrettyLabel, osi.OS, osi.Arch, osi.Host)
+	fmt.Printf("  Config:      %s\n", svc.ConfigPath())
+	fmt.Printf("  Backup Dest: %s", cfg.Dest)
+	if err := backup.CheckDestWritable(cfg.Dest); err != nil {
+		fmt.Printf("  [NOT WRITABLE: %v]\n", err)
+	} else {
+		fmt.Println("  [writable]")
+	}
+	fmt.Printf("  UI Mode:     %s   Conflict Policy: %s\n", cfg.EffectiveUIMode(), cfg.EffectiveConflict())
+
+	profs, running, perr := svc.Discover()
+	if perr != nil {
+		fmt.Printf("  Processes:   warning (%v)\n", perr)
+	} else if len(running) == 0 {
+		fmt.Println("  Processes:   all target apps closed")
+	} else {
+		fmt.Printf("  Processes:   running (%d profile(s) active)\n", len(running))
+	}
+	fmt.Println("\nApp Roots:")
+	for _, pi := range profs {
+		for _, r := range pi.Roots {
+			p := r.Path
+			if p == "" {
+				p = "(not found)"
+			}
+			fmt.Printf("  %-16s %-6s %s\n", pi.Name, r.ID, p)
+		}
+	}
+	fmt.Printf("\nPathMap pairs: %d\n", len(cfg.PathMap))
+	if cfg.Remote.Host != "" {
+		res, err := svc.RemoteTest(context.Background())
+		if err != nil {
+			fmt.Printf("HostTier VPC:  ERROR (%v)\n", err)
+		} else {
+			fmt.Printf("HostTier VPC:  OK (%s:%d writable=%v %dms)\n", res.Host, res.Port, res.Writable, res.LatencyMs)
+		}
+	} else {
+		fmt.Println("HostTier VPC:  not configured")
+	}
+	return nil
+}
+
+func discover(svc *app.Service, cfg config.Config, asJSON bool) error {
+	profs, _, perr := svc.Discover()
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(out)
+		return enc.Encode(profs)
 	}
 	if perr != nil {
 		fmt.Printf("warning: cannot list processes: %v\n", perr)
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "PROFILE\tVERSION\tROOT\tFILES\tMB\tPATH")
-	for _, pi := range out {
+	for _, pi := range profs {
 		for i, ri := range pi.Roots {
 			name, ver := pi.Name, pi.Version
 			if i > 0 {
@@ -262,7 +545,7 @@ func discover(cfg config, asJSON bool) error {
 	}
 	tw.Flush()
 	fmt.Printf("\nbackup dest: %s   optional data: %v\n", cfg.Dest, cfg.Optional)
-	for _, pi := range out {
+	for _, pi := range profs {
 		if len(pi.Running) > 0 {
 			fmt.Printf("RUNNING %s: %s\n", pi.Name, strings.Join(pi.Running, ", "))
 		}
@@ -270,10 +553,10 @@ func discover(cfg config, asJSON bool) error {
 	return nil
 }
 
-func list(dest string, overrides map[string]string) error {
-	if left := restore.Leftovers(overrides); len(left) > 0 {
+func list(svc *app.Service, cfg config.Config) error {
+	if left := restore.Leftovers(cfg.Overrides); len(left) > 0 {
 		defer func() {
-			fmt.Println("\nFiles replaced by earlier restores (delete a folder once you no longer need it):")
+			fmt.Println("\nFiles replaced by earlier restores (run `sessionbridge clean` to prune):")
 			for _, d := range left {
 				var size int64
 				filepath.WalkDir(d, func(p string, e os.DirEntry, err error) error {
@@ -288,36 +571,19 @@ func list(dest string, overrides map[string]string) error {
 			}
 		}()
 	}
-	var archives []string
-	for _, pat := range []string{"*" + archive.Ext, filepath.Join("pre-restore", "*"+archive.Ext)} {
-		m, _ := filepath.Glob(filepath.Join(dest, pat))
-		archives = append(archives, m...)
+	archs, err := svc.ListLocalArchives(cfg.Dest)
+	if err != nil {
+		return err
 	}
-	sort.Strings(archives)
-	if len(archives) == 0 {
-		fmt.Printf("no archives in %s\n", dest)
+	if len(archs) == 0 {
+		fmt.Printf("no archives in %s\n", cfg.Dest)
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "ARCHIVE\tCREATED (UTC)\tFROM\tMB\tCONTENTS")
-	for _, a := range archives {
-		var m *archive.Manifest
-		if b, err := os.ReadFile(archive.SidecarPath(a)); err == nil {
-			m = new(archive.Manifest)
-			if json.Unmarshal(b, m) != nil {
-				m = nil
-			}
-		}
-		if m == nil {
-			var err error
-			if m, err = archive.ReadManifest(a); err != nil {
-				fmt.Fprintf(tw, "%s\t\t\t\tunreadable: %v\n", filepath.Base(a), err)
-				continue
-			}
-		}
-		st, _ := os.Stat(a)
+	fmt.Fprintln(tw, "ARCHIVE\tCREATED (UTC)\tFROM\tMB\tVERIFIED\tCONTENTS")
+	for _, a := range archs {
 		var parts []string
-		for _, pe := range m.Profiles {
+		for _, pe := range a.Manifest.Profiles {
 			var c []string
 			for k, v := range pe.Counts {
 				c = append(c, fmt.Sprintf("%s=%d", k, v))
@@ -325,8 +591,18 @@ func list(dest string, overrides map[string]string) error {
 			sort.Strings(c)
 			parts = append(parts, pe.Name+"("+strings.Join(c, " ")+")")
 		}
-		rel, _ := filepath.Rel(dest, a)
-		fmt.Fprintf(tw, "%s\t%s\t%s/%s\t%.1f\t%s\n", rel, m.CreatedUTC.Format("2006-01-02 15:04"), m.Host, m.OS, float64(st.Size())/1e6, strings.Join(parts, " "))
+		fmt.Fprintf(tw, "%s\t%s\t%s/%s\t%.1f\t%v\t%s\n",
+			a.Rel, a.Manifest.CreatedUTC.Format("2006-01-02 15:04"), a.Manifest.Host, a.Manifest.OS, float64(a.Size)/1e6, a.Verified, strings.Join(parts, " "))
 	}
 	return tw.Flush()
+}
+
+func cliProgress() progress.Func {
+	lastStage := ""
+	return func(ev progress.Event) {
+		if ev.Stage != "" && ev.Stage != lastStage {
+			lastStage = ev.Stage
+			fmt.Fprintf(os.Stderr, "[%s] %s\n", ev.Stage, ev.Label)
+		}
+	}
 }

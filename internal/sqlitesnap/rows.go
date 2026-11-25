@@ -236,3 +236,40 @@ func RewriteBlobs(path, table, col string, fn func([]byte) ([]byte, bool)) error
 	}
 	return tx.Commit()
 }
+
+// DeleteRow deletes rows from table where keyCol = keyVal in one transaction.
+// Returns (0, nil) if the database file or table does not exist.
+func DeleteRow(path, table, keyCol, keyVal string) (int64, error) {
+	if !IsSQLite(path) {
+		return 0, nil
+	}
+	db, err := sql.Open("sqlite", URI(path, "_pragma=busy_timeout(10000)"))
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	var found string
+	err = db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&found)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(fmt.Sprintf(`DELETE FROM "%s" WHERE "%s" = ?`, table, keyCol), keyVal)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}

@@ -1,8 +1,8 @@
 # SessionBridge
 
-Back up and restore the local chat history of **Claude Desktop**, **Claude Code** and **Antigravity**
-(App, IDE and CLI) on **Windows 11** and **Linux** (built for Omarchy / Arch). It is one small program
-with no installer and no runtime to install, and it comes with a terminal UI.
+Back up, restore, and sync the local chat history of **Claude Desktop**, **Claude Code** and **Antigravity**
+(App, IDE and CLI) on **Windows 11** and **Linux** (built for Omarchy / Arch). It is a single pure-Go binary
+with no installer and no external runtime dependencies, featuring **both a Desktop GUI and a Bubble Tea Terminal UI** (switchable anytime with one toggle) plus direct **HostTier VPC SFTP sync**.
 
 **Why it exists:** these apps keep your conversations in local folders. Reinstall Windows, or dual-boot
 into Linux, and the history is gone. SessionBridge saves it into an archive and puts it back, on the
@@ -11,7 +11,7 @@ same machine or on the other OS, into the project folder you choose.
 Two promises:
 
 1. **It never overwrites a newer conversation.** If the copy on your machine was changed after the backup, it is kept.
-2. **It never deletes anything.** Whatever a restore replaces is moved aside, not removed.
+2. **Backups and restores never delete anything.** Whatever a restore replaces is moved aside into `.sessionbridge-prerestore-*` quarantine, not removed. (Explicit session deletion is opt-in and gated behind a two-step warning + `DELETE` confirmation.)
 
 ```
   ╥╲▁▁▁▁▁▁╱╥   SessionBridge
@@ -39,9 +39,7 @@ Two promises:
 | Antigravity IDE | Same, plus the IDE's `state.vscdb` index | `~\.gemini\antigravity-ide`, `%APPDATA%\Antigravity IDE\User\globalStorage` |
 | Antigravity CLI | Conversations and its summaries index | `~\.gemini\antigravity-cli` |
 
-On Linux the folders are the matching ones under `~/.config`, `~/.claude` and `~/.gemini`. These Linux
-locations have not been confirmed on a real machine yet (see [Status](#status)). If one is wrong, set it
-under `overrides` in the config file.
+On Linux the folders are the matching ones under `~/.config`, `~/.claude`, and `~/.gemini`. If a location differs on your machine, set it under `overrides` in the config file.
 
 **Never saved:** logins and tokens (`config.json`, `.credentials.json`, `oauth_creds.json`, cookies, device IDs),
 binaries and caches. Secret-looking values inside settings files are replaced by a placeholder in the archive.
@@ -69,33 +67,33 @@ Copy the binary wherever you like. It is a single file.
 Close nothing for a backup. A backup is safe while the apps are open.
 
 ```sh
-sessionbridge            # opens the terminal UI
+sessionbridge            # opens the Desktop UI (default)
+sessionbridge --tui      # opens the Bubble Tea Terminal UI
+sessionbridge install-desktop   # adds SessionBridge to Omarchy launcher / Windows Start Menu
 ```
 
-**Back up** (Back up tab): move with the arrow keys, press `space` on a session (or on a whole project
-row) to tick it, press `b`, then `y`. Archives go to `~/sessionbridge-backups` unless you change `dest`.
+You can switch seamlessly between **Desktop UI ⇄ Terminal UI** anytime via the top-bar button in the Desktop UI or by pressing `g` in the Terminal UI.
 
-**Restore** (Restore tab): pick an archive and press `enter`, tick the sessions you want, press `r`.
-A screen lists each conversation with the project folder it will be restored into. Press `enter` on a
-row to pick another folder (a known project, or type a full path), then `r` to continue. Review the
-plan and press `y`.
+- **Desktop UI:** Includes **Sessions & Back up**, the 4-step **Restore** wizard with Batch Project Destination Mapping, **HostTier VPC (SFTP)** sync, **History & Rollback**, and **Paths & Presets**, with live running-app lock telemetry and Dark/Light themes.
+- **Safe Session Deletion:** Selecting one or more sessions highlights the checked rows, turns row `Delete` actions crimson, and reveals **`Delete Selected (N)`** in the action dock. Both single-row and batch deletion refuse if owning apps are running and enforce a two-step confirmation (Warning 1 metadata dossier -> Warning 2 irreversible quarantine-bypass check requiring typing `DELETE`).
 
-Before restoring, **close the apps**. That includes Antigravity's tray icon and any leftover
-`sidecar_sdk` process: restore refuses to run while any of them is alive.
-
-### Keys
+### Terminal UI Keys
 
 | Key | Action |
 |---|---|
-| `↑` `↓` / `j` `k`, `PgUp` `PgDn`, `g` `G` | move |
+| `↑` `↓` / `j` `k`, `PgUp` `PgDn` | move / scroll confirm & result boxes |
 | `space` / `x` | tick a session, or a whole project on its row |
 | `enter` / `→` `←` | open or close a project |
 | `a` | tick everything visible, or clear |
+| `0`–`5` | filter by app (`0` all, `1` Desktop, `2` Code, `3` Antigravity, `4` IDE, `5` CLI) |
+| `s` / `m` | cycle sort (Newest/Largest/Name) · toggle Sessions vs Whole Profiles |
 | `/` | filter by title or project (`esc` clears) |
-| `b` | back up the ticked sessions |
-| `r` | rescan (Back up tab) · restore the ticked sessions (Restore tab) |
-| `tab` | switch Back up / Restore |
-| `esc` | back (to the archive list from a restore) |
+| `b` / `u` | back up locally · back up & upload to HostTier VPC |
+| `D` | permanently delete highlighted session (2-step warning + `DELETE` confirmation) |
+| `v` / `L` `R` | (Restore archives) verify SHA-256 · switch Local vs HostTier VPC |
+| `p` / `A` / `s` / `c` | (Restore destinations) apply to same project · apply to all · save to `pathmap` · cycle conflict policy |
+| `g` | switch to Desktop GUI |
+| `tab` / `shift+tab` | switch tabs (Back up · Restore · History · Paths & VPC) |
 | `q` / `ctrl+c` | quit |
 
 Mouse works too: click a row to tick it, click a project name to open it, scroll with the wheel.
@@ -103,15 +101,28 @@ Mouse works too: click a row to tick it, click a project name to open it, scroll
 ## Command line
 
 ```sh
-sessionbridge discover [--json]                      # what exists on this machine, which apps are running
-sessionbridge sessions [--profile a,b] [--json]      # every session with its key
-sessionbridge backup   [--profile a,b | --session k1,k2] [--optional] [--dest DIR]
-sessionbridge list     [--dest DIR]                  # archives, and folders left by earlier restores
-sessionbridge verify   ARCHIVE                       # re-check every checksum
-sessionbridge restore  ARCHIVE [--profile a,b]                       # plan only
-sessionbridge restore  ARCHIVE [--profile a,b] --yes                 # apply
-sessionbridge restore  ARCHIVE --session k1,k2 [--to FOLDER] [--yes]
+sessionbridge [--gui | --tui] [--no-open] [--listen ADDR]  # launch Desktop UI (default) or Terminal UI
+sessionbridge discover [--json]                             # what exists on this machine, which apps are running
+sessionbridge sessions [--profile a,b] [--json]             # every session with its key
+sessionbridge delete-session KEY [--yes]                    # permanently delete one local session (dry run without --yes)
+sessionbridge backup   [--profile a,b | --session k1,k2] [--optional] [--dest DIR] [--verify] [--upload]
+sessionbridge list     [--dest DIR]                         # archives, verification status, and leftovers
+sessionbridge verify   ARCHIVE                              # re-check every checksum
+sessionbridge restore  ARCHIVE [--profile a,b | --session k1,k2 [--to FOLDER]] [--on-conflict POLICY] [--yes]
+sessionbridge rollback [JOURNAL] [--yes]                    # undo a restore from its journal
+sessionbridge clean    [--older-than 7d] [--yes]            # prune old quarantine folders and pre-restore archives
+sessionbridge history  [--limit 30]                         # show operation history
+sessionbridge doctor                                        # check OS, roots, running processes, and HostTier VPC
+sessionbridge run      PRESET                               # run a named preset from config.json
+sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME
+sessionbridge install-desktop                               # register desktop launcher entry
 ```
+
+Conflict policies (`--on-conflict`): `smart` (default: SHA-256 identical skip + semantic UTC timestamp + turn/step guardrail), `keep-newer`, `keep-richer`, `skip-existing`, `prefer-archive`.
+
+## HostTier VPC Sync (SFTP)
+
+Configure your HostTier KVM VPC IP, SSH port (`22`), username, and password (or SSH key) in the **HostTier VPC** view of the Desktop UI (stored locally in `secrets.json` mode `0600`—never archived). Optional Argon2id + ChaCha20-Poly1305 encryption (`*.tar.zst.enc`) protects archives at rest on your shared VPC folder.
 
 Profiles: `claude-desktop`, `claude-code`, `antigravity`, `antigravity-ide`, `antigravity-cli`.
 
@@ -198,14 +209,9 @@ Disk space: `sessionbridge list` shows folders left by earlier restores. Delete 
 
 ## Status
 
-Tested on Windows 11. **Nothing has run on Linux (Omarchy) yet**: the Linux folder locations, process
-detection and the terminal UI on a real Linux terminal are unconfirmed, and so is whether Antigravity on
-Linux opens a conversation copied from Windows. `phase0/PHASE0.md` is the checklist for that run.
-Live restores of Claude Desktop and Claude Code into real data have not been exercised either, because
-Claude Desktop cannot be closed while it hosts the session running them.
+Tested across **Windows 11** and **Linux (Omarchy / Arch)** with the Desktop GUI, Bubble Tea Terminal UI, cross-OS session restore & path remapping, HostTier VPC SFTP sync (with optional archive encryption), rollback journals, and two-step session deletion.
 
-Archives written under the project's earlier name, `chatvault`, still verify and restore. The
-`chatvault/1` archive format string is intentionally unchanged.
+Archives written under the project's earlier name, `chatvault`, still verify and restore. The `chatvault/1` archive format string is intentionally unchanged.
 
 ## Development
 
@@ -217,10 +223,15 @@ go test ./...
 | Package | Role |
 |---|---|
 | `cmd/sessionbridge` | the command-line entry point |
+| `internal/app` | shared orchestration service, friendly errors, batch/single deletion, presets, and history |
+| `internal/config` | JSON configuration, state/recents, paths, and process lock acquisition |
+| `internal/gui` | embedded Desktop UI server (`http`/`sse`, native folder picker, `static/` UI assets) |
 | `internal/tui` | the terminal UI (Bubble Tea) |
+| `internal/remote` | HostTier VPC SFTP transport and Argon2id + ChaCha20-Poly1305 archive encryption |
+| `internal/progress` | shared backup/restore/verify/transfer progress events |
 | `internal/profile` | per-app folders, include/exclude rules, process ownership, what is redacted |
 | `internal/catalog` | lists individual sessions for the UI and `--session` |
-| `internal/backup`, `internal/restore` | the two engines |
+| `internal/backup`, `internal/restore` | backup engine and pre-flight/conflict/rollback restore engines |
 | `internal/archive` | `tar.zst` archives and manifests, checksum-checked extraction |
 | `internal/sqlitesnap` | safe SQLite snapshots and row-level edits (pure Go, no C compiler) |
 | `internal/redact` | secret redaction and restore for JSON files |

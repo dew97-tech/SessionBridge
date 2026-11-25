@@ -4,18 +4,21 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"sessionbridge/internal/archive"
+	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/restore"
 )
 
 // destRow is one selected session on the "where does it go" screen.
 type destRow struct {
 	Key, Title, App string
+	SourceProject   string
 	Default         string // folder used if the user picks nothing ("" = none known)
 }
 
@@ -46,7 +49,13 @@ func (m model) openDest() (tea.Model, tea.Cmd) {
 	for _, k := range keys {
 		s := byKey[k]
 		def, _ := restore.DefaultTarget(s, m.archive.m.OS, m.cfg.PathMap)
-		m.dest = append(m.dest, destRow{Key: k, Title: s.Title, App: AppName(s.Profile), Default: def})
+		m.dest = append(m.dest, destRow{
+			Key:           k,
+			Title:         s.Title,
+			App:           AppName(s.Profile),
+			SourceProject: s.ProjectPath,
+			Default:       def,
+		})
 	}
 	if m.dcursor >= len(m.dest) {
 		m.dcursor = 0
@@ -69,6 +78,58 @@ func (m model) keyDest(s string) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		return m.openPicker()
+	case "p":
+		if m.dcursor < len(m.dest) {
+			cur := m.dest[m.dcursor]
+			chosen := m.where(cur)
+			if chosen == "" {
+				m.status = "choose a folder for this row first (enter), then press p to apply to same project"
+				return m, nil
+			}
+			n := 0
+			for _, r := range m.dest {
+				if r.SourceProject != "" && r.SourceProject == cur.SourceProject {
+					m.targets[r.Key] = chosen
+					n++
+				}
+			}
+			m.status = fmt.Sprintf("applied %s to %d session(s) from %s", chosen, n, cur.SourceProject)
+		}
+	case "A":
+		if m.dcursor < len(m.dest) {
+			chosen := m.where(m.dest[m.dcursor])
+			if chosen == "" {
+				m.status = "choose a folder for this row first (enter), then press A to apply to all"
+				return m, nil
+			}
+			for _, r := range m.dest {
+				m.targets[r.Key] = chosen
+			}
+			m.status = fmt.Sprintf("applied %s to all %d selected session(s)", chosen, len(m.dest))
+		}
+	case "s":
+		if m.dcursor < len(m.dest) && m.archive != nil {
+			cur := m.dest[m.dcursor]
+			chosen := m.where(cur)
+			if cur.SourceProject == "" || chosen == "" || m.archive.m.OS == runtime.GOOS {
+				m.status = "select a cross-OS session with a chosen folder to save to PathMap"
+				return m, nil
+			}
+			pair := pathmap.Pair{Windows: cur.SourceProject, Linux: chosen}
+			if runtime.GOOS == "windows" {
+				pair = pathmap.Pair{Windows: chosen, Linux: cur.SourceProject}
+			}
+			m.cfg.PathMap = append(m.cfg.PathMap, pair)
+			if m.svc != nil {
+				c := m.svc.Config()
+				c.PathMap = m.cfg.PathMap
+				_ = m.svc.SaveConfig(c)
+			}
+			m.status = fmt.Sprintf("saved to PathMap: %s <-> %s", pair.Windows, pair.Linux)
+		}
+	case "c":
+		m.policy = nextPolicy(m.policy)
+		m.status = "conflict policy: " + m.policy
 	case "esc":
 		m.phase = phBrowse
 	case "r":
@@ -83,22 +144,29 @@ func (m model) keyDest(s string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// folders lists project folders that exist on this machine (from the Back up tab's scan).
+// knownFolders lists project folders that exist on this machine.
 func (m model) knownFolders() []string {
 	seen := map[string]bool{}
 	var out []string
+	add := func(p string) {
+		if p == "" || seen[p] || !filepath.IsAbs(filepath.FromSlash(p)) {
+			return
+		}
+		seen[p] = true
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			out = append(out, p)
+		}
+	}
 	if m.backup.tree != nil {
 		for _, g := range m.backup.tree.Groups {
 			for _, it := range g.Items {
-				p := it.ProjectPath
-				if p == "" || seen[p] || !filepath.IsAbs(filepath.FromSlash(p)) {
-					continue
-				}
-				seen[p] = true
-				if st, err := os.Stat(p); err == nil && st.IsDir() {
-					out = append(out, p)
-				}
+				add(it.ProjectPath)
 			}
+		}
+	}
+	if m.svc != nil {
+		for _, p := range m.svc.KnownProjectFolders() {
+			add(p)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i]) < strings.ToLower(out[j]) })
@@ -123,14 +191,54 @@ func (m model) openPicker() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func expandUserPath(p string) string {
+	p = strings.TrimSpace(p)
+	if strings.HasPrefix(p, "~") {
+		home, _ := os.UserHomeDir()
+		if p == "~" {
+			return home
+		}
+		if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+func completePath(p string) string {
+	expanded := expandUserPath(p)
+	dir := filepath.Dir(expanded)
+	base := filepath.Base(expanded)
+	if strings.HasSuffix(expanded, string(filepath.Separator)) || strings.HasSuffix(expanded, "/") {
+		dir = expanded
+		base = ""
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return p
+	}
+	var matches []string
+	for _, e := range ents {
+		if e.IsDir() && strings.HasPrefix(strings.ToLower(e.Name()), strings.ToLower(base)) {
+			matches = append(matches, filepath.Join(dir, e.Name()))
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0] + string(filepath.Separator)
+	}
+	return p
+}
+
 func (m model) keyPicker(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	r := m.dest[m.dcursor]
 	if m.typing {
 		switch k.Type {
 		case tea.KeyEsc:
 			m.typing = false
+		case tea.KeyTab:
+			m.typed = completePath(m.typed)
 		case tea.KeyEnter:
-			p := strings.TrimSpace(m.typed)
+			p := expandUserPath(m.typed)
 			if !filepath.IsAbs(p) {
 				m.status = "enter a full path, e.g. " + filepath.Join(string(filepath.Separator)+"home", "you", "project")
 				return m, nil
@@ -174,8 +282,11 @@ func (m model) keyPicker(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m model) viewDest() string {
 	var b strings.Builder
-	b.WriteString("  Where should each conversation go? (project folder on this machine)\n\n")
-	h := m.listHeight() - 2
+	fmt.Fprintf(&b, "  Where should each conversation go?  %s\n\n", stDim.Render("conflict policy: "+m.effectivePolicy()))
+	h := (m.listHeight() - 2) / 2
+	if h < 2 {
+		h = 2
+	}
 	start := 0
 	if m.dcursor >= h {
 		start = m.dcursor - h + 1
@@ -209,7 +320,7 @@ func (m model) viewPicker() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "  Folder for %q\n\n", r.Title)
 	if m.typing {
-		b.WriteString("  path: " + m.typed + "▏\n")
+		b.WriteString("  path (~ supported, tab completes): " + m.typed + "▏\n")
 		return b.String()
 	}
 	rows := m.pickerRows()

@@ -22,6 +22,7 @@ import (
 	"sessionbridge/internal/match"
 	"sessionbridge/internal/proc"
 	"sessionbridge/internal/profile"
+	"sessionbridge/internal/progress"
 	"sessionbridge/internal/redact"
 	"sessionbridge/internal/sqlitesnap"
 	"sessionbridge/internal/version"
@@ -36,6 +37,7 @@ var secretRe = regexp.MustCompile(profile.SecretKeyRegex)
 type Options struct {
 	Profiles  []string          // empty: every profile whose data is found
 	Dest      string            // directory for the archive
+	TempDir   string            // optional override for backup staging directory
 	Label     string            // optional filename prefix, e.g. "pre-restore"
 	Optional  bool              // include Optional patterns (LevelDB caches, recordings, ...)
 	Sessions  []string          // session keys ("<profile>:<id>"): back up only these (partial archive)
@@ -43,6 +45,7 @@ type Options struct {
 	Procs     proc.Lister
 	Versions  func([]proc.Process) map[string]string
 	Now       func() time.Time
+	Progress  progress.Func
 	Log       io.Writer
 }
 
@@ -77,6 +80,32 @@ func Select(names []string) ([]profile.Profile, error) {
 	return out, nil
 }
 
+// CheckDestWritable ensures dir exists and is writable before staging starts.
+func CheckDestWritable(dir string) error {
+	if dir == "" {
+		return errors.New("backup destination directory is empty")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return wrapDestError(dir, err)
+	}
+	f, err := os.CreateTemp(dir, ".sessionbridge-writecheck-*")
+	if err != nil {
+		return wrapDestError(dir, err)
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
+func wrapDestError(dir string, err error) error {
+	msg := strings.ToLower(err.Error())
+	if runtime.GOOS == "linux" && (strings.Contains(msg, "read-only file system") || errors.Is(err, os.ErrPermission)) {
+		return fmt.Errorf("backup destination %s is not writable (%w); if this is a shared Windows NTFS drive, disable Windows Fast Startup or choose a Linux folder", dir, err)
+	}
+	return fmt.Errorf("backup destination %s is not writable: %w", dir, err)
+}
+
 // Run performs a backup and returns the archive path and its manifest.
 func Run(o Options) (string, *archive.Manifest, error) {
 	o.defaults()
@@ -84,12 +113,26 @@ func Run(o Options) (string, *archive.Manifest, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	if err := CheckDestWritable(o.Dest); err != nil {
+		return "", nil, err
+	}
+	progress.Emit(o.Progress, progress.Event{Stage: "Scanning", Label: "Inspecting running apps and profiles"})
 	procs, perr := o.Procs()
 	if perr != nil {
 		fmt.Fprintf(o.Log, "warning: cannot list processes (%v); treating apps as running\n", perr)
 	}
 	versions := o.Versions(procs)
-	stage, err := os.MkdirTemp("", "sessionbridge-stage-")
+
+	stageParent := o.TempDir
+	if stageParent == "" {
+		stageParent = o.Dest
+	}
+	if stageParent != "" {
+		if err := os.MkdirAll(stageParent, 0o700); err != nil {
+			return "", nil, err
+		}
+	}
+	stage, err := os.MkdirTemp(stageParent, ".sessionbridge-stage-")
 	if err != nil {
 		return "", nil, err
 	}
@@ -105,18 +148,19 @@ func Run(o Options) (string, *archive.Manifest, error) {
 		}
 		profiles = nil // session mode replaces the whole-profile walk
 	}
-	for _, p := range profiles {
+	for pi, p := range profiles {
 		pe := archive.ProfileEntry{Name: p.Name, AppVersion: versions[p.Name], Optional: o.Optional, Counts: map[string]int{}}
 		pe.RunningProcs = profile.BusyProcs(p, procs)
 		pe.AppRunning = len(pe.RunningProcs) > 0 || perr != nil
 		before := len(m.Files)
+		progress.Emit(o.Progress, progress.Event{Stage: "Snapshotting", Index: pi + 1, Total: len(profiles), Label: p.Name})
 		for _, r := range p.Roots {
 			dir := profile.Resolve(p, r, o.Overrides)
 			if dir == "" {
 				continue
 			}
 			pe.Roots = append(pe.Roots, archive.RootEntry{ID: r.ID, Path: dir})
-			files, skipped, err := collectRoot(p, r, dir, stage, o.Optional, pe.AppRunning, &pe)
+			files, skipped, err := collectRoot(p, r, dir, stage, o.Optional, pe.AppRunning, &pe, o.Progress)
 			if err != nil {
 				return "", nil, fmt.Errorf("%s/%s: %w", p.Name, r.ID, err)
 			}
@@ -152,7 +196,7 @@ func Run(o Options) (string, *archive.Manifest, error) {
 	for i := 2; exists(out); i++ {
 		out = filepath.Join(o.Dest, fmt.Sprintf("%s-%d%s", name, i, archive.Ext))
 	}
-	if err := archive.Write(out, stage, m); err != nil {
+	if err := archive.WriteWithProgress(out, stage, m, o.Progress); err != nil {
 		return "", nil, err
 	}
 	return out, m, nil
@@ -203,11 +247,12 @@ func collectSessions(o Options, procs []proc.Process, procsUnknown bool, version
 		return pe
 	}
 	seen := map[string]bool{}
-	for _, key := range o.Sessions {
+	for si, key := range o.Sessions {
 		s, ok := byKey[key]
 		if !ok {
 			return fmt.Errorf("unknown session %q (see `sessionbridge sessions`)", key)
 		}
+		progress.Emit(o.Progress, progress.Event{Stage: "Snapshotting", Index: si + 1, Total: len(o.Sessions), Label: s.Title})
 		se := entryFor(s)
 		entry(s.Profile).Counts["sessions"]++
 		for _, f := range s.Files {
@@ -289,12 +334,12 @@ func indexSessions(o Options, procs []proc.Process, m *archive.Manifest) {
 // Managed lists files under dir that a backup of root r would select (used by restore).
 func Managed(r profile.Root, dir string, optional bool) ([]string, error) {
 	var out []string
-	err := walkSelected(r, dir, optional, func(rel, _ string) error { out = append(out, rel); return nil })
+	err := walkSelected(r, dir, optional, nil, func(rel, _ string) error { out = append(out, rel); return nil })
 	sort.Strings(out)
 	return out, err
 }
 
-func walkSelected(r profile.Root, dir string, optional bool, fn func(rel, full string) error) error {
+func walkSelected(r profile.Root, dir string, optional bool, onSkip func(rel, reason string), fn func(rel, full string) error) error {
 	return filepath.WalkDir(dir, func(full string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if full == dir {
@@ -304,6 +349,12 @@ func walkSelected(r profile.Root, dir string, optional bool, fn func(rel, full s
 		}
 		rel, _ := filepath.Rel(dir, full)
 		rel = filepath.ToSlash(rel)
+		if d.Type()&os.ModeSymlink != 0 {
+			if onSkip != nil && (r.Selected(rel, optional) || r.Selected(rel+"/x", optional)) {
+				onSkip(rel, "symlink")
+			}
+			return nil
+		}
 		if d.IsDir() {
 			if full != dir && !mayContain(r, rel, optional) {
 				return filepath.SkipDir
@@ -335,10 +386,12 @@ func mayContain(r profile.Root, relDir string, optional bool) bool {
 	return false
 }
 
-func collectRoot(p profile.Profile, r profile.Root, dir, stage string, optional, live bool, pe *archive.ProfileEntry) ([]archive.FileEntry, []archive.Skipped, error) {
+func collectRoot(p profile.Profile, r profile.Root, dir, stage string, optional, live bool, pe *archive.ProfileEntry, prog progress.Func) ([]archive.FileEntry, []archive.Skipped, error) {
 	var files []archive.FileEntry
 	var skipped []archive.Skipped
-	err := walkSelected(r, dir, optional, func(rel, full string) error {
+	err := walkSelected(r, dir, optional, func(rel, reason string) {
+		skipped = append(skipped, archive.Skipped{Path: r.ID + "/" + rel, Reason: reason})
+	}, func(rel, full string) error {
 		if live && match.Any(r.LevelDB, rel) {
 			skipped = append(skipped, archive.Skipped{Path: r.ID + "/" + rel, Reason: "LevelDB store; app running"})
 			return nil
@@ -348,6 +401,7 @@ func collectRoot(p profile.Profile, r profile.Root, dir, stage string, optional,
 			skipped = append(skipped, archive.Skipped{Path: r.ID + "/" + rel, Reason: err.Error()})
 			return nil
 		}
+		progress.Emit(prog, progress.Event{Stage: "Snapshotting", Label: ap})
 		fe, err := stageFile(full, filepath.Join(stage, filepath.FromSlash(ap)), rel, r, live, pe)
 		if err != nil {
 			skipped = append(skipped, archive.Skipped{Path: r.ID + "/" + rel, Reason: err.Error()})

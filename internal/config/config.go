@@ -1,0 +1,509 @@
+// Package config manages SessionBridge configuration, local secrets, runtime state,
+// append-only operation history, and single-instance advisory locks.
+package config
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"sessionbridge/internal/pathmap"
+)
+
+// UI modes.
+const (
+	UIModeGUI = "gui"
+	UIModeTUI = "tui"
+)
+
+// Conflict resolution policies.
+const (
+	ConflictSmart         = "smart"
+	ConflictKeepNewer     = "keep-newer"
+	ConflictKeepRicher    = "keep-richer"
+	ConflictSkipExisting  = "skip-existing"
+	ConflictPreferArchive = "prefer-archive"
+)
+
+// Preset defines a reusable named backup/restore workflow.
+type Preset struct {
+	Name       string   `json:"name"`
+	Direction  string   `json:"direction"` // "backup" or "restore"
+	Profiles   []string `json:"profiles,omitempty"`
+	Dest       string   `json:"dest,omitempty"`
+	Optional   bool     `json:"optional,omitempty"`
+	Upload     bool     `json:"upload,omitempty"`
+	Verify     bool     `json:"verify,omitempty"`
+	OnConflict string   `json:"on_conflict,omitempty"`
+}
+
+// RemoteConfig holds non-secret settings for HostTier VPC SFTP sync.
+type RemoteConfig struct {
+	Enabled   bool   `json:"enabled"`
+	Provider  string `json:"provider"`  // default "HOSTTIER"
+	Protocol  string `json:"protocol"`  // "sftp"
+	Host      string `json:"host"`
+	Port      int    `json:"port"`      // default 22
+	User      string `json:"user"`
+	Auth      string `json:"auth"`      // "password" or "key"
+	KeyPath   string `json:"key_path,omitempty"`
+	RemoteDir string `json:"remote_dir"` // e.g. "/backups/sessionbridge"
+	Encrypt   bool   `json:"encrypt,omitempty"`
+	KeepLast  int    `json:"keep_last,omitempty"`
+}
+
+// Config is the user-editable configuration stored in config.json.
+type Config struct {
+	UIMode     string            `json:"ui_mode,omitempty"`
+	Dest       string            `json:"dest"`
+	TempDir    string            `json:"temp_dir,omitempty"`
+	Optional   bool              `json:"optional"`
+	AutoVerify *bool             `json:"auto_verify,omitempty"`
+	OnConflict string            `json:"on_conflict,omitempty"`
+	Overrides  map[string]string `json:"overrides"`
+	PathMap    pathmap.Map       `json:"pathmap"`
+	Presets    map[string]Preset `json:"presets,omitempty"`
+	Remote     RemoteConfig      `json:"remote,omitempty"`
+}
+
+// ShouldAutoVerify returns whether post-backup verification is enabled (defaults to true).
+func (c Config) ShouldAutoVerify() bool {
+	if c.AutoVerify == nil {
+		return true
+	}
+	return *c.AutoVerify
+}
+
+// EffectiveUIMode returns "gui" or "tui" (default "gui").
+func (c Config) EffectiveUIMode() string {
+	if strings.EqualFold(c.UIMode, UIModeTUI) {
+		return UIModeTUI
+	}
+	return UIModeGUI
+}
+
+// EffectiveConflict returns the configured conflict policy (default "smart").
+func (c Config) EffectiveConflict() string {
+	switch c.OnConflict {
+	case ConflictSmart, ConflictKeepNewer, ConflictKeepRicher, ConflictSkipExisting, ConflictPreferArchive:
+		return c.OnConflict
+	default:
+		return ConflictSmart
+	}
+}
+
+// Secrets stores machine-local credentials in secrets.json (0600, never archived, never returned over HTTP).
+type Secrets struct {
+	RemotePassword      string `json:"remote_password,omitempty"`
+	RemoteKeyPassphrase string `json:"remote_key_passphrase,omitempty"`
+	ArchivePassphrase   string `json:"archive_passphrase,omitempty"`
+}
+
+// State tracks recent destinations/targets and verified archive timestamps in state.json.
+type State struct {
+	RecentDests      []string             `json:"recent_dests,omitempty"`
+	RecentTargets    []string             `json:"recent_targets,omitempty"`
+	VerifiedArchives map[string]time.Time `json:"verified_archives,omitempty"`
+}
+
+// HistoryCounts summarizes items affected by an operation.
+type HistoryCounts struct {
+	Added     int `json:"added,omitempty"`
+	Updated   int `json:"updated,omitempty"`
+	Identical int `json:"identical,omitempty"`
+	Kept      int `json:"kept,omitempty"`
+	Removed   int `json:"removed,omitempty"`
+	Warnings  int `json:"warnings,omitempty"`
+}
+
+// HistoryEntry is one line in history.jsonl.
+type HistoryEntry struct {
+	ID         string        `json:"id"`
+	Timestamp  time.Time     `json:"timestamp"`
+	Kind       string        `json:"kind"` // backup|restore|verify|rollback|upload|download|clean
+	OS         string        `json:"os"`
+	SourceOS   string        `json:"source_os,omitempty"`
+	Archive    string        `json:"archive,omitempty"`
+	Remote     string        `json:"remote,omitempty"`
+	Profiles   []string      `json:"profiles,omitempty"`
+	Sessions   int           `json:"sessions,omitempty"`
+	Counts     HistoryCounts `json:"counts,omitempty"`
+	SizeBytes  int64         `json:"size_bytes,omitempty"`
+	ElapsedMs  int64         `json:"elapsed_ms,omitempty"`
+	Quarantine []string      `json:"quarantine,omitempty"`
+	Journal    string        `json:"journal,omitempty"`
+	Status     string        `json:"status"` // ok|error
+	Error      string        `json:"error,omitempty"`
+}
+
+// Dir returns the default configuration directory for SessionBridge.
+func Dir() string {
+	d, err := os.UserConfigDir()
+	if err != nil || d == "" {
+		home, _ := os.UserHomeDir()
+		d = filepath.Join(home, ".config")
+	}
+	return filepath.Join(d, "sessionbridge")
+}
+
+// DefaultPath returns the path to config.json.
+func DefaultPath() string { return filepath.Join(Dir(), "config.json") }
+
+// SecretsPath returns secrets.json next to cfgPath.
+func SecretsPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "secrets.json") }
+
+// StatePath returns state.json next to cfgPath.
+func StatePath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "state.json") }
+
+// HistoryPath returns history.jsonl next to cfgPath.
+func HistoryPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "history.jsonl") }
+
+// KnownHostsPath returns known_hosts next to cfgPath.
+func KnownHostsPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "known_hosts") }
+
+// DefaultConfig returns a Config initialized with sensible defaults.
+func DefaultConfig() Config {
+	home, _ := os.UserHomeDir()
+	av := true
+	return Config{
+		UIMode:     UIModeGUI,
+		Dest:       filepath.Join(home, "sessionbridge-backups"),
+		AutoVerify: &av,
+		OnConflict: ConflictSmart,
+		Overrides:  map[string]string{},
+		Presets:    map[string]Preset{},
+		Remote: RemoteConfig{
+			Provider:  "HOSTTIER",
+			Protocol:  "sftp",
+			Port:      22,
+			Auth:      "password",
+			RemoteDir: "/backups/sessionbridge",
+		},
+	}
+}
+
+func (c *Config) normalize() {
+	if c.Dest == "" {
+		home, _ := os.UserHomeDir()
+		c.Dest = filepath.Join(home, "sessionbridge-backups")
+	}
+	if c.Overrides == nil {
+		c.Overrides = map[string]string{}
+	}
+	if c.Presets == nil {
+		c.Presets = map[string]Preset{}
+	}
+	if c.Remote.Provider == "" {
+		c.Remote.Provider = "HOSTTIER"
+	}
+	if c.Remote.Protocol == "" {
+		c.Remote.Protocol = "sftp"
+	}
+	if c.Remote.Port <= 0 {
+		c.Remote.Port = 22
+	}
+	if c.Remote.Auth == "" {
+		c.Remote.Auth = "password"
+	}
+	if c.Remote.RemoteDir == "" {
+		c.Remote.RemoteDir = "/backups/sessionbridge"
+	}
+	if c.OnConflict == "" {
+		c.OnConflict = ConflictSmart
+	}
+	if c.UIMode == "" {
+		c.UIMode = UIModeGUI
+	}
+}
+
+// Load reads config.json, returning defaults if missing.
+func Load(path string) (Config, error) {
+	c := DefaultConfig()
+	if path == "" {
+		return c, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	c.normalize()
+	return c, nil
+}
+
+// Save writes config.json atomically.
+func Save(path string, c Config) error {
+	c.normalize()
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, append(b, '\n'), 0o600)
+}
+
+// LoadSecrets reads secrets.json, returning empty Secrets if missing.
+func LoadSecrets(path string) (Secrets, error) {
+	var s Secrets
+	if path == "" {
+		return s, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return s, fmt.Errorf("%s: %w", path, err)
+	}
+	return s, nil
+}
+
+// SaveSecrets writes secrets.json atomically with 0600 permissions.
+func SaveSecrets(path string, s Secrets) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, append(b, '\n'), 0o600)
+}
+
+// LoadState reads state.json, returning initialized State if missing.
+func LoadState(path string) (State, error) {
+	s := State{VerifiedArchives: map[string]time.Time{}}
+	if path == "" {
+		return s, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return s, fmt.Errorf("%s: %w", path, err)
+	}
+	if s.VerifiedArchives == nil {
+		s.VerifiedArchives = map[string]time.Time{}
+	}
+	return s, nil
+}
+
+// SaveState writes state.json atomically.
+func SaveState(path string, s State) error {
+	if s.VerifiedArchives == nil {
+		s.VerifiedArchives = map[string]time.Time{}
+	}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, append(b, '\n'), 0o600)
+}
+
+// AddRecent pushes p to the front of a capped list (max 10) without duplicates.
+func AddRecent(list []string, p string, max int) []string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return list
+	}
+	if max <= 0 {
+		max = 10
+	}
+	out := []string{p}
+	for _, existing := range list {
+		if existing != p {
+			out = append(out, existing)
+			if len(out) >= max {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// AppendHistory appends a HistoryEntry to history.jsonl.
+func AppendHistory(path string, e HistoryEntry) error {
+	if path == "" {
+		return nil
+	}
+	if e.ID == "" {
+		e.ID = newID()
+	}
+	if e.Timestamp.IsZero() {
+		e.Timestamp = time.Now().UTC()
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(b, '\n'))
+	return err
+}
+
+// ReadHistory reads history.jsonl newest-first (capped at limit if > 0).
+func ReadHistory(path string, limit int) ([]HistoryEntry, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var entries []HistoryEntry
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var e HistoryEntry
+		if json.Unmarshal([]byte(line), &e) == nil {
+			entries = append(entries, e)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	// Reverse to newest-first.
+	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
+		entries[i], entries[j] = entries[j], entries[i]
+	}
+	if limit > 0 && len(entries) > limit {
+		entries = entries[:limit]
+	}
+	return entries, nil
+}
+
+// Lock represents an acquired advisory lockfile.
+type Lock struct {
+	path string
+}
+
+// AcquireLock creates an exclusive advisory lockfile in dir to prevent concurrent mutating runs.
+func AcquireLock(dir string) (*Lock, error) {
+	if dir == "" {
+		dir = Dir()
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	p := filepath.Join(dir, "sessionbridge.lock")
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "%d\n%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+			_ = f.Close()
+			return &Lock{path: p}, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if !isLockAlive(p) {
+			_ = os.Remove(p)
+			continue
+		}
+		return nil, fmt.Errorf("another sessionbridge operation is already running (lock: %s)", p)
+	}
+	return nil, fmt.Errorf("could not acquire lock %s", p)
+}
+
+// Release removes the lockfile.
+func (l *Lock) Release() {
+	if l != nil && l.path != "" {
+		_ = os.Remove(l.path)
+	}
+}
+
+func isLockAlive(p string) bool {
+	st, err := os.Stat(p)
+	if err != nil {
+		return false
+	}
+	if time.Since(st.ModTime()) > 6*time.Hour {
+		return false
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return true
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) == 0 {
+		return false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(lines[0]))
+	if err != nil || pid <= 0 {
+		return false
+	}
+	if pid == os.Getpid() {
+		return true
+	}
+	return pidRunning(pid)
+}
+
+func writeAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func newID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
+}
