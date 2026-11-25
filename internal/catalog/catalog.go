@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,17 +34,19 @@ func (f File) ArchivePath() string { return f.Profile + "/" + f.Root + "/" + f.R
 
 // Session is one selectable conversation.
 type Session struct {
-	Key         string // "<profile>:<id>", unique
-	Profile     string
-	ID          string
-	Title       string
-	Project     string // display name (last path segment of the workspace)
-	ProjectPath string
-	Updated     time.Time
-	Size        int64
-	Format      string // jsonl, db, pb, memory
-	Files       []File
-	SummaryRow  sqlitesnap.Row // Antigravity index row, restored with the conversation
+	Key          string // "<profile>:<id>", unique
+	Profile      string
+	ID           string
+	Title        string
+	Project      string // display name (last path segment of the workspace)
+	ProjectPath  string
+	PrimaryPath  string // main transcript/conversation file path on disk
+	MessageCount int    // message/step count when known
+	Updated      time.Time
+	Size         int64
+	Format       string // jsonl, db, pb, memory, json
+	Files        []File
+	SummaryRow   sqlitesnap.Row // Antigravity index row, restored with the conversation
 }
 
 // Options for Scan.
@@ -61,8 +64,8 @@ func Scan(o Options) ([]Session, error) {
 	}
 	use := func(n string) bool { return len(want) == 0 || want[n] }
 	var out []Session
-	if use("claude-code") {
-		s, err := claudeCode(o.Overrides)
+	if use("claude-code") || use("claude-desktop") {
+		s, err := claudeCode(o.Overrides, use("claude-code"), use("claude-desktop"))
 		if err != nil {
 			return nil, err
 		}
@@ -94,17 +97,17 @@ type codeTab struct {
 	Cwd               string   `json:"cwd"`
 }
 
-func claudeCode(overrides map[string]string) ([]Session, error) {
+func claudeCode(overrides map[string]string, wantCC, wantCD bool) ([]Session, error) {
 	cc, _ := profile.Get("claude-code")
 	home := profile.Resolve(cc, cc.Roots[0], overrides)
-	if home == "" {
-		return nil, nil
-	}
+
 	// Code-tab metadata (Claude Desktop) linked by cliSessionId.
-	tabs := map[string]struct {
+	type tabEntry struct {
 		meta codeTab
 		file File
-	}{}
+	}
+	tabs := map[string]tabEntry{}
+	var allTabs []tabEntry
 	cd, _ := profile.Get("claude-desktop")
 	if dataDir := profile.Resolve(cd, cd.Roots[0], overrides); dataDir != "" {
 		base := filepath.Join(dataDir, "claude-code-sessions")
@@ -117,96 +120,139 @@ func claudeCode(overrides map[string]string) ([]Session, error) {
 				return nil
 			}
 			var m codeTab
-			if json.Unmarshal(b, &m) != nil || m.CliSessionID == "" {
+			if json.Unmarshal(b, &m) != nil || (m.CliSessionID == "" && m.SessionID == "") {
 				return nil
 			}
 			rel, _ := filepath.Rel(dataDir, p)
 			f := File{Profile: "claude-desktop", Root: "data", Rel: filepath.ToSlash(rel), Abs: p}
-			for _, id := range append([]string{m.CliSessionID}, m.PriorCliSessionID...) {
-				tabs[id] = struct {
-					meta codeTab
-					file File
-				}{m, f}
+			te := tabEntry{meta: m, file: f}
+			allTabs = append(allTabs, te)
+			if m.CliSessionID != "" {
+				for _, id := range append([]string{m.CliSessionID}, m.PriorCliSessionID...) {
+					tabs[id] = te
+				}
 			}
 			return nil
 		})
 	}
 
-	projects := filepath.Join(home, "projects")
-	dirs, err := os.ReadDir(projects)
-	if err != nil {
-		return nil, nil
-	}
 	var out []Session
-	for _, d := range dirs {
-		if !d.IsDir() {
-			continue
+	matchedTabFiles := map[string]bool{}
+	if wantCC && home != "" {
+		projects := filepath.Join(home, "projects")
+		if dirs, err := os.ReadDir(projects); err == nil {
+			for _, d := range dirs {
+				if !d.IsDir() {
+					continue
+				}
+				pdir := filepath.Join(projects, d.Name())
+				ents, _ := os.ReadDir(pdir)
+				var projectPath string
+				var projSessions []int
+				for _, e := range ents {
+					if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+						continue
+					}
+					id := strings.TrimSuffix(e.Name(), ".jsonl")
+					full := filepath.Join(pdir, e.Name())
+					st, err := e.Info()
+					if err != nil {
+						continue
+					}
+					s := Session{Key: "claude-code:" + id, Profile: "claude-code", ID: id, Format: "jsonl", PrimaryPath: full, Updated: st.ModTime()}
+					s.Files = append(s.Files, File{"claude-code", "home", "projects/" + d.Name() + "/" + e.Name(), full})
+					s.Files = append(s.Files, dirFiles("claude-code", "home", home, filepath.Join(pdir, id))...)
+					info := scanTranscript(full)
+					s.ProjectPath = info.cwd
+					s.MessageCount = info.msgCount
+					if s.MessageCount == 0 {
+						s.MessageCount = info.lineCount
+					}
+					if t, ok := tabs[id]; ok {
+						s.Files = append(s.Files, t.file)
+						matchedTabFiles[t.file.Abs] = true
+						if t.meta.Title != "" {
+							info.title = t.meta.Title
+						}
+						if s.ProjectPath == "" {
+							s.ProjectPath = t.meta.Cwd
+						}
+					}
+					s.Title = firstNonEmpty(info.title, info.aiTitle, info.lastPrompt, info.firstUser, "(untitled "+short(id)+")")
+					if s.ProjectPath != "" && projectPath == "" {
+						projectPath = s.ProjectPath
+					}
+					out = append(out, s)
+					projSessions = append(projSessions, len(out)-1)
+				}
+				// Project memory is a project-level item, selectable like a session.
+				if mem := dirFiles("claude-code", "home", home, filepath.Join(pdir, "memory")); len(mem) > 0 {
+					s := Session{Key: "claude-code:memory:" + d.Name(), Profile: "claude-code", ID: "memory:" + d.Name(), Format: "memory", PrimaryPath: filepath.Join(pdir, "memory"), MessageCount: len(mem), Title: "(project memory)", Files: mem}
+					for _, f := range mem {
+						if st, err := os.Stat(f.Abs); err == nil && st.ModTime().After(s.Updated) {
+							s.Updated = st.ModTime()
+						}
+					}
+					out = append(out, s)
+					projSessions = append(projSessions, len(out)-1)
+				}
+				if projectPath == "" {
+					projectPath = d.Name()
+				}
+				for _, i := range projSessions {
+					if out[i].ProjectPath == "" {
+						out[i].ProjectPath = projectPath
+					}
+					out[i].Project = lastSegment(out[i].ProjectPath)
+				}
+			}
 		}
-		pdir := filepath.Join(projects, d.Name())
-		ents, _ := os.ReadDir(pdir)
-		var projectPath string
-		var projSessions []int
-		for _, e := range ents {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+	}
+
+	// Unmatched Claude Desktop Code-tab metadata sessions (e.g. when Claude Code dir is absent).
+	if wantCD {
+		for _, te := range allTabs {
+			if matchedTabFiles[te.file.Abs] {
 				continue
 			}
-			id := strings.TrimSuffix(e.Name(), ".jsonl")
-			full := filepath.Join(pdir, e.Name())
-			st, err := e.Info()
+			st, err := os.Stat(te.file.Abs)
 			if err != nil {
 				continue
 			}
-			s := Session{Key: "claude-code:" + id, Profile: "claude-code", ID: id, Format: "jsonl", Updated: st.ModTime()}
-			s.Files = append(s.Files, File{"claude-code", "home", "projects/" + d.Name() + "/" + e.Name(), full})
-			s.Files = append(s.Files, dirFiles("claude-code", "home", home, filepath.Join(pdir, id))...)
-			info := scanTranscript(full)
-			s.ProjectPath = info.cwd
-			if t, ok := tabs[id]; ok {
-				s.Files = append(s.Files, t.file)
-				if t.meta.Title != "" {
-					info.title = t.meta.Title
-				}
-				if s.ProjectPath == "" {
-					s.ProjectPath = t.meta.Cwd
-				}
+			id := firstNonEmpty(te.meta.SessionID, te.meta.CliSessionID, strings.TrimSuffix(filepath.Base(te.file.Abs), ".json"))
+			title := firstNonEmpty(te.meta.Title, "(desktop session "+short(id)+")")
+			proj := lastSegment(te.meta.Cwd)
+			if proj == "" {
+				proj = "(no workspace)"
 			}
-			s.Title = firstNonEmpty(info.title, info.aiTitle, info.lastPrompt, info.firstUser, "(untitled "+short(id)+")")
-			if s.ProjectPath != "" && projectPath == "" {
-				projectPath = s.ProjectPath
-			}
-			out = append(out, s)
-			projSessions = append(projSessions, len(out)-1)
-		}
-		// Project memory is a project-level item, selectable like a session.
-		if mem := dirFiles("claude-code", "home", home, filepath.Join(pdir, "memory")); len(mem) > 0 {
-			s := Session{Key: "claude-code:memory:" + d.Name(), Profile: "claude-code", ID: "memory:" + d.Name(), Format: "memory", Title: "(project memory)", Files: mem}
-			for _, f := range mem {
-				if st, err := os.Stat(f.Abs); err == nil && st.ModTime().After(s.Updated) {
-					s.Updated = st.ModTime()
-				}
-			}
-			out = append(out, s)
-			projSessions = append(projSessions, len(out)-1)
-		}
-		if projectPath == "" {
-			projectPath = d.Name()
-		}
-		for _, i := range projSessions {
-			if out[i].ProjectPath == "" {
-				out[i].ProjectPath = projectPath
-			}
-			out[i].Project = lastSegment(out[i].ProjectPath)
+			out = append(out, Session{
+				Key:          "claude-desktop:" + id,
+				Profile:      "claude-desktop",
+				ID:           id,
+				Title:        title,
+				Project:      proj,
+				ProjectPath:  te.meta.Cwd,
+				PrimaryPath:  te.file.Abs,
+				MessageCount: 1,
+				Updated:      st.ModTime(),
+				Format:       "json",
+				Files:        []File{te.file},
+			})
 		}
 	}
+
 	for i := range out {
 		out[i].Size = sizeOf(out[i].Files)
 	}
 	return out, nil
 }
 
-type transcriptInfo struct{ cwd, title, aiTitle, lastPrompt, firstUser string }
+type transcriptInfo struct {
+	cwd, title, aiTitle, lastPrompt, firstUser string
+	msgCount, lineCount                        int
+}
 
-// scanTranscript reads only the lines that can carry a title or cwd.
+// scanTranscript reads only the lines that can carry a title, cwd, or message type.
 func scanTranscript(path string) transcriptInfo {
 	var ti transcriptInfo
 	f, err := os.Open(path)
@@ -217,7 +263,8 @@ func scanTranscript(path string) transcriptInfo {
 	r := bufio.NewReaderSize(f, 1<<20)
 	for {
 		line, err := r.ReadBytes('\n')
-		if len(line) > 0 {
+		if len(bytes.TrimSpace(line)) > 0 {
+			ti.lineCount++
 			ti.consider(line)
 		}
 		if err != nil {
@@ -232,6 +279,9 @@ func scanTranscript(path string) transcriptInfo {
 
 func (ti *transcriptInfo) consider(line []byte) {
 	has := func(s string) bool { return bytes.Contains(line, []byte(s)) }
+	if has(`"type":"user"`) || has(`"type": "user"`) || has(`"type":"assistant"`) || has(`"type": "assistant"`) {
+		ti.msgCount++
+	}
 	switch {
 	case has(`"type":"custom-title"`):
 		var v struct {
@@ -334,8 +384,9 @@ func antigravity(p profile.Profile, overrides map[string]string, live bool) ([]S
 		if err != nil {
 			continue
 		}
-		s := Session{Key: p.Name + ":" + id, Profile: p.Name, ID: id, Format: ext[1:], Updated: st.ModTime()}
-		s.Files = append(s.Files, File{p.Name, root.ID, "conversations/" + e.Name(), filepath.Join(dir, "conversations", e.Name())})
+		primary := filepath.Join(dir, "conversations", e.Name())
+		s := Session{Key: p.Name + ":" + id, Profile: p.Name, ID: id, Format: ext[1:], PrimaryPath: primary, Updated: st.ModTime()}
+		s.Files = append(s.Files, File{p.Name, root.ID, "conversations/" + e.Name(), primary})
 		s.Files = append(s.Files, dirFiles(p.Name, root.ID, dir, filepath.Join(dir, "brain", id))...)
 		if a := filepath.Join(dir, "annotations", id+".pbtxt"); fileExists(a) {
 			s.Files = append(s.Files, File{p.Name, root.ID, "annotations/" + id + ".pbtxt", a})
@@ -343,6 +394,9 @@ func antigravity(p profile.Profile, overrides map[string]string, live bool) ([]S
 		if r, ok := rows[id]; ok {
 			s.SummaryRow = r
 			s.Title = firstNonEmpty(r["title"].String(), oneLine(r["preview"].String()))
+			if n, err := strconv.Atoi(r["step_count"].String()); err == nil && n > 0 {
+				s.MessageCount = n
+			}
 			for _, k := range []string{"last_user_input_time", "last_modified_time"} {
 				if t, ok := parseTime(r[k].String()); ok { // "0001-01-01" placeholders are rejected
 					s.Updated = t
@@ -353,6 +407,9 @@ func antigravity(p profile.Profile, overrides map[string]string, live bool) ([]S
 			if json.Unmarshal([]byte(r["workspace_uris"].String()), &uris) == nil && len(uris) > 0 {
 				s.ProjectPath = uriPath(uris[0])
 			}
+		}
+		if s.MessageCount == 0 {
+			s.MessageCount = brainMessageCount(filepath.Join(dir, "brain", id))
 		}
 		if s.Title == "" {
 			s.Title = brainTitle(filepath.Join(dir, "brain", id))
@@ -392,6 +449,26 @@ func brainTitle(brain string) string {
 		}
 	}
 	return ""
+}
+
+func brainMessageCount(brain string) int {
+	f, err := os.Open(filepath.Join(brain, ".system_generated", "logs", "transcript_full.jsonl"))
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 1<<20)
+	count := 0
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			count++
+		}
+		if err != nil {
+			break
+		}
+	}
+	return count
 }
 
 func parseTime(s string) (time.Time, bool) {

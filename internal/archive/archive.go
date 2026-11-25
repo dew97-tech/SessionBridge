@@ -20,6 +20,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"sessionbridge/internal/progress"
 	"sessionbridge/internal/sqlitesnap"
 )
 
@@ -139,6 +140,11 @@ func HashFile(p string) (int64, string, error) {
 
 // Write packs stageDir (laid out as the manifest's Paths) into outPath atomically.
 func Write(outPath, stageDir string, m *Manifest) error {
+	return WriteWithProgress(outPath, stageDir, m, nil)
+}
+
+// WriteWithProgress packs stageDir into outPath atomically while reporting progress.
+func WriteWithProgress(outPath, stageDir string, m *Manifest, prog progress.Func) error {
 	sort.Slice(m.Files, func(i, j int) bool { return m.Files[i].Path < m.Files[j].Path })
 	mj, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -170,11 +176,33 @@ func Write(outPath, stageDir string, m *Manifest) error {
 	if _, err := tw.Write(mj); err != nil {
 		return err
 	}
+	var totalBytes int64
 	for _, fe := range m.Files {
+		totalBytes += fe.Size
+	}
+	var doneBytes int64
+	for i, fe := range m.Files {
+		progress.Emit(prog, progress.Event{
+			Stage:      "Packing",
+			Index:      i + 1,
+			Total:      len(m.Files),
+			BytesDone:  doneBytes,
+			BytesTotal: totalBytes,
+			Label:      fe.Path,
+		})
 		if err := addFile(tw, filepath.Join(stageDir, filepath.FromSlash(fe.Path)), fe); err != nil {
 			return err
 		}
+		doneBytes += fe.Size
 	}
+	progress.Emit(prog, progress.Event{
+		Stage:      "Packing",
+		Index:      len(m.Files),
+		Total:      len(m.Files),
+		BytesDone:  totalBytes,
+		BytesTotal: totalBytes,
+		Label:      filepath.Base(outPath),
+	})
 	if err := tw.Close(); err != nil {
 		return err
 	}
@@ -260,9 +288,27 @@ func ReadManifest(p string) (*Manifest, error) {
 	return r.manifest()
 }
 
+// ReadSidecarOrManifest reads the fast <name>.manifest.json sidecar when valid, falling back
+// to reading manifest.json inside the archive. Returns (manifest, fromSidecar, err).
+func ReadSidecarOrManifest(archivePath string) (*Manifest, bool, error) {
+	if b, err := os.ReadFile(SidecarPath(archivePath)); err == nil {
+		var m Manifest
+		if json.Unmarshal(b, &m) == nil && m.Format == Format {
+			return &m, true, nil
+		}
+	}
+	m, err := ReadManifest(archivePath)
+	return m, false, err
+}
+
 // Extract verifies and unpacks files for which want(entry) is true into dstDir/<entry.Path>.
 // Every archived file is hashed (selected or not) so Extract doubles as Verify.
 func Extract(p, dstDir string, want func(FileEntry) bool) (*Manifest, error) {
+	return ExtractWithProgress(p, dstDir, want, nil)
+}
+
+// ExtractWithProgress verifies and unpacks matching entries while emitting progress events.
+func ExtractWithProgress(p, dstDir string, want func(FileEntry) bool, prog progress.Func) (*Manifest, error) {
 	r, err := open(p)
 	if err != nil {
 		return nil, err
@@ -273,13 +319,21 @@ func Extract(p, dstDir string, want func(FileEntry) bool) (*Manifest, error) {
 		return nil, err
 	}
 	byPath := map[string]FileEntry{}
+	var totalBytes int64
 	for _, fe := range m.Files {
 		if err := SafeRel(fe.Path); err != nil {
 			return nil, err
 		}
 		byPath[fe.Path] = fe
+		totalBytes += fe.Size
+	}
+	stage := "Verifying"
+	if dstDir != "" {
+		stage = "Extracting"
 	}
 	seen := map[string]bool{}
+	var doneBytes int64
+	idx := 0
 	for {
 		hdr, err := r.tr.Next()
 		if err == io.EOF {
@@ -294,6 +348,15 @@ func Extract(p, dstDir string, want func(FileEntry) bool) (*Manifest, error) {
 			return nil, fmt.Errorf("unexpected archive entry %q", hdr.Name)
 		}
 		seen[name] = true
+		idx++
+		progress.Emit(prog, progress.Event{
+			Stage:      stage,
+			Index:      idx,
+			Total:      len(byPath),
+			BytesDone:  doneBytes,
+			BytesTotal: totalBytes,
+			Label:      name,
+		})
 		h := sha256.New()
 		var w io.Writer = h
 		var out *os.File
@@ -323,12 +386,26 @@ func Extract(p, dstDir string, want func(FileEntry) bool) (*Manifest, error) {
 		if got := hex.EncodeToString(h.Sum(nil)); got != fe.SHA256 {
 			return nil, fmt.Errorf("checksum mismatch for %s", name)
 		}
+		doneBytes += fe.Size
 	}
 	if len(seen) != len(byPath) {
 		return nil, fmt.Errorf("archive truncated: %d of %d files present", len(seen), len(byPath))
 	}
+	progress.Emit(prog, progress.Event{
+		Stage:      stage,
+		Index:      len(byPath),
+		Total:      len(byPath),
+		BytesDone:  totalBytes,
+		BytesTotal: totalBytes,
+		Label:      filepath.Base(p),
+	})
 	return m, nil
 }
 
 // Verify checks every file's checksum without writing anything.
 func Verify(p string) (*Manifest, error) { return Extract(p, "", nil) }
+
+// VerifyWithProgress checks every file's checksum while reporting progress.
+func VerifyWithProgress(p string, prog progress.Func) (*Manifest, error) {
+	return ExtractWithProgress(p, "", nil, prog)
+}

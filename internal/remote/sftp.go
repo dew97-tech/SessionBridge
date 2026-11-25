@@ -1,0 +1,562 @@
+package remote
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+
+	"sessionbridge/internal/archive"
+	"sessionbridge/internal/config"
+	"sessionbridge/internal/progress"
+)
+
+// EncryptedExt is appended to encrypted remote archives.
+const EncryptedExt = ".enc"
+
+// TestResult describes the outcome of TestConnection.
+type TestResult struct {
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	RemoteDir   string `json:"remote_dir"`
+	Fingerprint string `json:"fingerprint"`
+	Writable    bool   `json:"writable"`
+	LatencyMs   int64  `json:"latency_ms"`
+}
+
+// RemoteArchive describes one archive stored on the HostTier VPC shared folder.
+type RemoteArchive struct {
+	Name      string            `json:"name"`
+	Remote    string            `json:"remote_path"`
+	Size      int64             `json:"size"`
+	ModTime   time.Time         `json:"mod_time"`
+	Encrypted bool              `json:"encrypted"`
+	Manifest  *archive.Manifest `json:"manifest,omitempty"`
+}
+
+// Client wraps an SFTP connection configuration to a HostTier KVM VPC.
+type Client struct {
+	cfg            config.RemoteConfig
+	secrets        config.Secrets
+	knownHostsPath string
+}
+
+// NewClient creates a remote SFTP client from config and secrets.
+func NewClient(cfg config.RemoteConfig, secrets config.Secrets, knownHostsPath string) (*Client, error) {
+	if strings.TrimSpace(cfg.Host) == "" {
+		return nil, errors.New("HostTier VPC host/IP is not configured")
+	}
+	if strings.TrimSpace(cfg.User) == "" {
+		return nil, errors.New("HostTier VPC SSH username is not configured")
+	}
+	if cfg.Port <= 0 {
+		cfg.Port = 22
+	}
+	if cfg.RemoteDir == "" {
+		cfg.RemoteDir = "/backups/sessionbridge"
+	}
+	return &Client{cfg: cfg, secrets: secrets, knownHostsPath: knownHostsPath}, nil
+}
+
+func (c *Client) dial(ctx context.Context) (*ssh.Client, *sftp.Client, string, error) {
+	var auths []ssh.AuthMethod
+	if c.cfg.Auth == "key" && c.cfg.KeyPath != "" {
+		keyBytes, err := os.ReadFile(expandHome(c.cfg.KeyPath))
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("read SSH key %s: %w", c.cfg.KeyPath, err)
+		}
+		var signer ssh.Signer
+		if c.secrets.RemoteKeyPassphrase != "" {
+			signer, err = ssh.ParsePrivateKeyWithPassphrase(keyBytes, []byte(c.secrets.RemoteKeyPassphrase))
+		} else {
+			signer, err = ssh.ParsePrivateKey(keyBytes)
+		}
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("parse SSH key: %w", err)
+		}
+		auths = append(auths, ssh.PublicKeys(signer))
+	}
+	if c.secrets.RemotePassword != "" {
+		pw := c.secrets.RemotePassword
+		auths = append(auths,
+			ssh.Password(pw),
+			ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
+				ans := make([]string, len(questions))
+				for i := range questions {
+					ans[i] = pw
+				}
+				return ans, nil
+			}),
+		)
+	}
+	if len(auths) == 0 {
+		return nil, nil, "", errors.New("no SSH password or private key configured for HostTier VPC")
+	}
+
+	var hostFP string
+	hostCallback := func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		hostFP = ssh.FingerprintSHA256(key)
+		return verifyOrRecordHostKey(c.knownHostsPath, hostname, key)
+	}
+
+	sshCfg := &ssh.ClientConfig{
+		User:            c.cfg.User,
+		Auth:            auths,
+		HostKeyCallback: hostCallback,
+		Timeout:         15 * time.Second,
+	}
+
+	addr := fmt.Sprintf("%s:%d", c.cfg.Host, c.cfg.Port)
+	var d net.Dialer
+	d.Timeout = 15 * time.Second
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("connect to %s: %w", addr, err)
+	}
+	cConn, chans, reqs, err := ssh.NewClientConn(conn, addr, sshCfg)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, "", fmt.Errorf("SSH handshake with %s failed: %w", addr, err)
+	}
+	sc := ssh.NewClient(cConn, chans, reqs)
+	fc, err := sftp.NewClient(sc)
+	if err != nil {
+		_ = sc.Close()
+		return nil, nil, "", fmt.Errorf("SFTP subsystem on %s failed: %w", addr, err)
+	}
+	return sc, fc, hostFP, nil
+}
+
+// TestConnection verifies SSH authentication, host key trust, remote directory creation, and writeability.
+func (c *Client) TestConnection(ctx context.Context) (*TestResult, error) {
+	start := time.Now()
+	sc, fc, fp, err := c.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer sc.Close()
+	defer fc.Close()
+
+	if err := fc.MkdirAll(c.cfg.RemoteDir); err != nil {
+		return nil, fmt.Errorf("create remote directory %s: %w", c.cfg.RemoteDir, err)
+	}
+	probe := path.Join(c.cfg.RemoteDir, ".sb-writecheck-"+fmt.Sprintf("%d", time.Now().UnixNano()))
+	writable := false
+	if f, err := fc.Create(probe); err == nil {
+		_ = f.Close()
+		_ = fc.Remove(probe)
+		writable = true
+	}
+	return &TestResult{
+		Host:        c.cfg.Host,
+		Port:        c.cfg.Port,
+		RemoteDir:   c.cfg.RemoteDir,
+		Fingerprint: fp,
+		Writable:    writable,
+		LatencyMs:   time.Since(start).Milliseconds(),
+	}, nil
+}
+
+// List enumerates archives in RemoteDir and downloads only small *.manifest.json sidecars (cached locally).
+func (c *Client) List(ctx context.Context, cacheDir string) ([]RemoteArchive, error) {
+	sc, fc, _, err := c.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer sc.Close()
+	defer fc.Close()
+
+	entries, err := fc.ReadDir(c.cfg.RemoteDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list %s: %w", c.cfg.RemoteDir, err)
+	}
+
+	sidecarSet := map[string]os.FileInfo{}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".manifest.json") {
+			sidecarSet[e.Name()] = e
+		}
+	}
+
+	var out []RemoteArchive
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		isEnc := strings.HasSuffix(name, archive.Ext+EncryptedExt)
+		isPlain := strings.HasSuffix(name, archive.Ext)
+		if !isPlain && !isEnc {
+			continue
+		}
+		baseArchiveName := strings.TrimSuffix(name, EncryptedExt)
+		sidecarName := archive.SidecarPath(baseArchiveName)
+		ra := RemoteArchive{
+			Name:      name,
+			Remote:    path.Join(c.cfg.RemoteDir, name),
+			Size:      e.Size(),
+			ModTime:   e.ModTime().UTC(),
+			Encrypted: isEnc,
+		}
+		if scInfo, ok := sidecarSet[sidecarName]; ok {
+			ra.Manifest = fetchCachedSidecar(fc, path.Join(c.cfg.RemoteDir, sidecarName), cacheDir, sidecarName, scInfo)
+		}
+		out = append(out, ra)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ti, tj := out[i].ModTime, out[j].ModTime
+		if out[i].Manifest != nil {
+			ti = out[i].Manifest.CreatedUTC
+		}
+		if out[j].Manifest != nil {
+			tj = out[j].Manifest.CreatedUTC
+		}
+		return ti.After(tj)
+	})
+	return out, nil
+}
+
+func fetchCachedSidecar(fc *sftp.Client, remotePath, cacheDir, name string, info os.FileInfo) *archive.Manifest {
+	if cacheDir != "" {
+		cacheFile := filepath.Join(cacheDir, fmt.Sprintf("%s.%d.%d", name, info.Size(), info.ModTime().Unix()))
+		if b, err := os.ReadFile(cacheFile); err == nil {
+			var m archive.Manifest
+			if json.Unmarshal(b, &m) == nil {
+				return &m
+			}
+		}
+		rf, err := fc.Open(remotePath)
+		if err != nil {
+			return nil
+		}
+		b, rerr := io.ReadAll(io.LimitReader(rf, 16<<20))
+		_ = rf.Close()
+		if rerr != nil {
+			return nil
+		}
+		var m archive.Manifest
+		if json.Unmarshal(b, &m) != nil {
+			return nil
+		}
+		_ = os.MkdirAll(cacheDir, 0o700)
+		_ = os.WriteFile(cacheFile, b, 0o600)
+		return &m
+	}
+	rf, err := fc.Open(remotePath)
+	if err != nil {
+		return nil
+	}
+	defer rf.Close()
+	var m archive.Manifest
+	if json.NewDecoder(io.LimitReader(rf, 16<<20)).Decode(&m) != nil {
+		return nil
+	}
+	return &m
+}
+
+// Upload transfers localArchivePath (and its manifest sidecar) atomically to RemoteDir.
+// If c.cfg.Encrypt is true, it encrypts with c.secrets.ArchivePassphrase first.
+func (c *Client) Upload(ctx context.Context, localArchivePath string, prog progress.Func) (string, error) {
+	uploadSrc := localArchivePath
+	remoteName := filepath.Base(localArchivePath)
+	if c.cfg.Encrypt {
+		tmpEnc, err := os.CreateTemp("", "sessionbridge-enc-*.tar.zst.enc")
+		if err != nil {
+			return "", err
+		}
+		encPath := tmpEnc.Name()
+		_ = tmpEnc.Close()
+		defer os.Remove(encPath)
+		progress.Emit(prog, progress.Event{Stage: "Encrypting", Label: remoteName})
+		if err := EncryptFile(localArchivePath, encPath, c.secrets.ArchivePassphrase); err != nil {
+			return "", err
+		}
+		uploadSrc = encPath
+		remoteName += EncryptedExt
+	}
+
+	sc, fc, _, err := c.dial(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer sc.Close()
+	defer fc.Close()
+
+	if err := fc.MkdirAll(c.cfg.RemoteDir); err != nil {
+		return "", fmt.Errorf("create remote dir: %w", err)
+	}
+
+	remotePath := path.Join(c.cfg.RemoteDir, remoteName)
+	partialPath := remotePath + ".partial"
+	if err := uploadOne(fc, uploadSrc, partialPath, remoteName, prog); err != nil {
+		_ = fc.Remove(partialPath)
+		return "", err
+	}
+	_ = fc.Remove(remotePath)
+	if err := fc.Rename(partialPath, remotePath); err != nil {
+		_ = fc.Remove(partialPath)
+		return "", fmt.Errorf("finalize remote upload: %w", err)
+	}
+
+	// Upload sidecar manifest for fast remote browsing.
+	localSidecar := archive.SidecarPath(localArchivePath)
+	if _, err := os.Stat(localSidecar); err == nil {
+		remoteSidecar := path.Join(c.cfg.RemoteDir, archive.SidecarPath(filepath.Base(localArchivePath)))
+		_ = uploadOne(fc, localSidecar, remoteSidecar+".partial", filepath.Base(remoteSidecar), nil)
+		_ = fc.Remove(remoteSidecar)
+		_ = fc.Rename(remoteSidecar+".partial", remoteSidecar)
+	}
+
+	if c.cfg.KeepLast > 0 {
+		enforceRetention(fc, c.cfg.RemoteDir, c.cfg.KeepLast)
+	}
+	return remotePath, nil
+}
+
+func uploadOne(fc *sftp.Client, localPath, remotePath, label string, prog progress.Func) error {
+	in, err := os.Open(localPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := fc.Create(remotePath)
+	if err != nil {
+		return err
+	}
+	var done int64
+	buf := make([]byte, 64*1024)
+	for {
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			if _, werr := out.Write(buf[:n]); werr != nil {
+				_ = out.Close()
+				return werr
+			}
+			done += int64(n)
+			progress.Emit(prog, progress.Event{
+				Stage:      "Uploading",
+				BytesDone:  done,
+				BytesTotal: st.Size(),
+				Label:      label,
+			})
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			_ = out.Close()
+			return rerr
+		}
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	rst, err := fc.Stat(remotePath)
+	if err != nil {
+		return err
+	}
+	if rst.Size() != st.Size() {
+		return fmt.Errorf("remote size mismatch (%d != %d)", rst.Size(), st.Size())
+	}
+	return nil
+}
+
+// Download fetches remoteName into cacheDir, decrypts if needed, verifies SHA-256 checksums,
+// and returns the verified local .tar.zst path.
+func (c *Client) Download(ctx context.Context, remoteName, cacheDir string, prog progress.Func) (string, error) {
+	if cacheDir == "" {
+		cacheDir = os.TempDir()
+	}
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return "", err
+	}
+	sc, fc, _, err := c.dial(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer sc.Close()
+	defer fc.Close()
+
+	remotePath := path.Join(c.cfg.RemoteDir, remoteName)
+	rst, err := fc.Stat(remotePath)
+	if err != nil {
+		return "", fmt.Errorf("stat remote %s: %w", remoteName, err)
+	}
+	rf, err := fc.Open(remotePath)
+	if err != nil {
+		return "", fmt.Errorf("open remote %s: %w", remoteName, err)
+	}
+	defer rf.Close()
+
+	dlPartial := filepath.Join(cacheDir, remoteName+".partial")
+	out, err := os.OpenFile(dlPartial, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	var done int64
+	buf := make([]byte, 64*1024)
+	for {
+		n, rerr := rf.Read(buf)
+		if n > 0 {
+			if _, werr := out.Write(buf[:n]); werr != nil {
+				_ = out.Close()
+				_ = os.Remove(dlPartial)
+				return "", werr
+			}
+			done += int64(n)
+			progress.Emit(prog, progress.Event{
+				Stage:      "Downloading",
+				BytesDone:  done,
+				BytesTotal: rst.Size(),
+				Label:      remoteName,
+			})
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			_ = out.Close()
+			_ = os.Remove(dlPartial)
+			return "", rerr
+		}
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dlPartial)
+		return "", err
+	}
+
+	plainName := strings.TrimSuffix(remoteName, EncryptedExt)
+	finalLocal := filepath.Join(cacheDir, plainName)
+	if strings.HasSuffix(remoteName, EncryptedExt) {
+		progress.Emit(prog, progress.Event{Stage: "Decrypting", Label: plainName})
+		decTmp := finalLocal + ".dec.partial"
+		if err := DecryptFile(dlPartial, decTmp, c.secrets.ArchivePassphrase); err != nil {
+			_ = os.Remove(dlPartial)
+			_ = os.Remove(decTmp)
+			return "", err
+		}
+		_ = os.Remove(dlPartial)
+		dlPartial = decTmp
+	}
+
+	if _, err := archive.VerifyWithProgress(dlPartial, prog); err != nil {
+		_ = os.Remove(dlPartial)
+		return "", fmt.Errorf("downloaded archive failed verification: %w", err)
+	}
+	if err := os.Rename(dlPartial, finalLocal); err != nil {
+		_ = os.Remove(dlPartial)
+		return "", err
+	}
+	if m, err := archive.ReadManifest(finalLocal); err == nil {
+		if b, jerr := json.MarshalIndent(m, "", "  "); jerr == nil {
+			_ = os.WriteFile(archive.SidecarPath(finalLocal), b, 0o600)
+		}
+	}
+	return finalLocal, nil
+}
+
+// Delete removes remoteName and its sidecar from RemoteDir.
+func (c *Client) Delete(ctx context.Context, remoteName string) error {
+	sc, fc, _, err := c.dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+	defer fc.Close()
+
+	if err := fc.Remove(path.Join(c.cfg.RemoteDir, remoteName)); err != nil {
+		return err
+	}
+	baseName := strings.TrimSuffix(remoteName, EncryptedExt)
+	_ = fc.Remove(path.Join(c.cfg.RemoteDir, archive.SidecarPath(baseName)))
+	return nil
+}
+
+func enforceRetention(fc *sftp.Client, remoteDir string, keep int) {
+	entries, err := fc.ReadDir(remoteDir)
+	if err != nil {
+		return
+	}
+	var archs []os.FileInfo
+	for _, e := range entries {
+		if !e.IsDir() && (strings.HasSuffix(e.Name(), archive.Ext) || strings.HasSuffix(e.Name(), archive.Ext+EncryptedExt)) {
+			archs = append(archs, e)
+		}
+	}
+	if len(archs) <= keep {
+		return
+	}
+	sort.Slice(archs, func(i, j int) bool { return archs[i].ModTime().After(archs[j].ModTime()) })
+	for _, old := range archs[keep:] {
+		_ = fc.Remove(path.Join(remoteDir, old.Name()))
+		baseName := strings.TrimSuffix(old.Name(), EncryptedExt)
+		_ = fc.Remove(path.Join(remoteDir, archive.SidecarPath(baseName)))
+	}
+}
+
+func verifyOrRecordHostKey(knownHostsPath, host string, key ssh.PublicKey) error {
+	if knownHostsPath == "" {
+		return nil
+	}
+	sum := sha256.Sum256(key.Marshal())
+	fp := base64.StdEncoding.EncodeToString(sum[:])
+	entryKey := host + " " + key.Type()
+
+	f, err := os.Open(knownHostsPath)
+	if err == nil {
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			fields := strings.Fields(sc.Text())
+			if len(fields) >= 3 && fields[0]+" "+fields[1] == entryKey {
+				_ = f.Close()
+				if fields[2] != fp {
+					return fmt.Errorf("SSH host key changed for %s (stored %s, got %s); remove %s if server was rebuilt", host, fields[2], fp, knownHostsPath)
+				}
+				return nil
+			}
+		}
+		_ = f.Close()
+	}
+	if err := os.MkdirAll(filepath.Dir(knownHostsPath), 0o700); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(knownHostsPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = fmt.Fprintf(out, "%s %s\n", entryKey, fp)
+	return err
+}
+
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") || p == "~" {
+		home, _ := os.UserHomeDir()
+		if p == "~" {
+			return home
+		}
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}

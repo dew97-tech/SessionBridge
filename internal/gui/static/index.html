@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="sb-token" content="__SB_TOKEN__">
+  <title>SessionBridge</title>
+  <link rel="preload" href="/fonts/ibm-plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/ibm-plex-mono-400-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/ibm-plex-mono-500-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body data-theme="dark">
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="29" height="29" rx="7" fill="var(--surface-2)" stroke="var(--border-strong)"/>
+          <path d="M6.5 21h19M8.5 21V12c2.5 3 4.8 4.5 7.5 4.5s5-1.5 7.5-4.5v9" stroke="var(--accent-fg)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M12 16v5M16 16.5v4.5M20 16v5" stroke="var(--ok-fg)" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <div class="brand-meta">
+          <span class="brand-title">SessionBridge</span>
+          <span id="osBadge" class="os-pill">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/>
+              <path d="M5.5 13.5h5M8 11v2.5"/>
+            </svg>
+            <span id="osBadgeText" class="os-pill-text">Detecting system…</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div id="procBadge" class="status-chip status-ok" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="procBadgeText">Checking apps…</span>
+        </div>
+        <button id="themeBtn" class="btn btn-ghost" type="button" title="Toggle light/dark theme" aria-label="Toggle light or dark theme" aria-pressed="false">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="3.2"/>
+            <path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9"/>
+          </svg>
+          <span>Theme</span>
+        </button>
+        <button id="switchTuiBtn" class="btn btn-secondary" type="button" title="Switch to Bubble Tea Terminal UI">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
+            <path d="M4.5 6.2L6.8 8l-2.3 1.8M8.5 9.8h3"/>
+          </svg>
+          <span>Terminal UI</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Primary navigation">
+        <nav class="nav-list">
+          <button class="nav-item active" data-view="backup" type="button" aria-current="page">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 10.5V2.5M4.8 5.7L8 2.5l3.2 3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/>
+            </svg>
+            <span>Sessions &amp; Back up</span>
+          </button>
+          <button class="nav-item" data-view="restore" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.5v8M4.8 7.3L8 10.5l3.2-3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/>
+            </svg>
+            <span>Restore</span>
+          </button>
+          <button class="nav-item" data-view="remote" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.5 12.5h7.2a2.8 2.8 0 00.4-5.57A4.2 4.2 0 004 6.2a3.1 3.1 0 00.5 6.3z"/>
+            </svg>
+            <span>HostTier VPC</span>
+          </button>
+          <button class="nav-item" data-view="history" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 8a5.5 5.5 0 101.4-3.7M2.5 2.8v2.7h2.7M8 5v3.2l2.1 1.2"/>
+            </svg>
+            <span>History &amp; Rollback</span>
+          </button>
+          <button class="nav-item" data-view="settings" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
+              <circle cx="5.5" cy="4.5" r="1.4" fill="var(--surface)"/>
+              <circle cx="10.5" cy="8" r="1.4" fill="var(--surface)"/>
+              <circle cx="6.5" cy="11.5" r="1.4" fill="var(--surface)"/>
+            </svg>
+            <span>Paths &amp; Presets</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-foot">
+          <div class="guard-note">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 1.8l5 2v4.1c0 3.3-2.1 5.6-5 6.5-2.9-.9-5-3.2-5-6.5V3.8l5-2z"/>
+            </svg>
+            <span>Restore quarantine keeps replaced files recoverable.</span>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <!-- BACKUP & SESSIONS VIEW -->
+        <section id="view-backup" class="view active">
+          <div class="view-header">
+            <h1>Local Sessions &amp; Backup</h1>
+            <div id="backupPresetBar" class="preset-bar"></div>
+          </div>
+
+          <h2 class="section-heading">Destination &amp; Options</h2>
+          <div class="panel dest-panel">
+            <div class="dest-row">
+              <label class="field-label" for="backupDestInput">Archive folder</label>
+              <div class="input-group grow">
+                <input id="backupDestInput" type="text" placeholder="~/sessionbridge-backups">
+                <select id="recentDestsSelect" aria-label="Recent backup destinations"></select>
+                <button id="browseBackupDestBtn" class="btn btn-secondary" type="button">Browse</button>
+              </div>
+            </div>
+            <div class="options-row">
+              <label class="check-inline"><input type="checkbox" id="backupWholeProfiles"> Whole app profiles (same OS)</label>
+              <label class="check-inline"><input type="checkbox" id="backupAutoVerify" checked> Verify SHA-256</label>
+              <label class="check-inline"><input type="checkbox" id="backupOptional"> Include caches</label>
+              <label class="check-inline"><input type="checkbox" id="backupUploadVPC"> Upload to HostTier VPC</label>
+            </div>
+          </div>
+
+          <h2 class="section-heading">Local Sessions</h2>
+          <div class="toolbar">
+            <div id="backupAppChips" class="seg-group" role="tablist" aria-label="Filter by tool"></div>
+            <div class="toolbar-right">
+              <input id="backupSearch" type="search" placeholder="Filter sessions or projects…" aria-label="Filter sessions">
+              <select id="backupSort" aria-label="Sort sessions">
+                <option value="newest">Newest</option>
+                <option value="largest">Largest</option>
+                <option value="name">Name</option>
+              </select>
+              <button id="backupSelectAllBtn" class="btn btn-ghost" type="button">Select All</button>
+              <button id="backupRescanBtn" class="btn btn-ghost" type="button">Rescan</button>
+            </div>
+          </div>
+
+          <div id="backupTreeWrap" class="panel list-surface"></div>
+
+          <div class="action-bar selection-dock">
+            <div id="backupSummaryMeter" class="meter-text" aria-live="polite">0 sessions selected</div>
+            <div class="action-btns">
+              <div id="deleteSelectedSlot" class="del-btn-slot">
+                <div class="del-btn-inner">
+                  <button id="deleteSelectedBtn" class="btn btn-danger" type="button" disabled aria-hidden="true" tabindex="-1">
+                    <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2.5 4.2h11M6 4.2V2.7h4v1.5M4.5 4.2l.6 8.8a1 1 0 001 .9h3.8a1 1 0 001-.9l.6-8.8"/>
+                    </svg>
+                    <span class="btn-label">Delete Selected (0)</span>
+                  </button>
+                </div>
+              </div>
+              <button id="runBackupBtn" class="btn btn-primary" type="button">Create Backup Archive</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- RESTORE VIEW -->
+        <section id="view-restore" class="view">
+          <div class="view-header">
+            <h1>Restore &amp; Migrate</h1>
+            <div class="seg-group" role="tablist" aria-label="Archive source">
+              <button id="srcLocalBtn" class="seg-btn active" type="button" role="tab" aria-selected="true">Local Archives</button>
+              <button id="srcRemoteBtn" class="seg-btn" type="button" role="tab" aria-selected="false">HostTier VPC</button>
+            </div>
+          </div>
+
+          <div class="stepper" id="restoreStepper" aria-label="Restore progress">
+            <span class="step-item active" data-step="restoreStepArchive"><span class="step-num">1</span>Archive</span>
+            <span class="step-sep" aria-hidden="true">/</span>
+            <span class="step-item" data-step="restoreStepSessions"><span class="step-num">2</span>Sessions</span>
+            <span class="step-sep" aria-hidden="true">/</span>
+            <span class="step-item" data-step="restoreStepDest"><span class="step-num">3</span>Destinations</span>
+            <span class="step-sep" aria-hidden="true">/</span>
+            <span class="step-item" data-step="restoreStepPlan"><span class="step-num">4</span>Pre-flight &amp; Apply</span>
+          </div>
+
+          <div id="restoreStepArchive" class="restore-step">
+            <div class="section-head">
+              <h2>Available Archives</h2>
+              <div class="toolbar-right">
+                <span id="archiveSourceLabel" class="muted">Local backup archives</span>
+                <button id="refreshArchivesBtn" class="btn btn-ghost" type="button">Refresh</button>
+              </div>
+            </div>
+            <div id="archivesList" class="panel table-panel"></div>
+          </div>
+
+          <div id="restoreStepSessions" class="restore-step hidden">
+            <div class="step-nav">
+              <button id="backToArchivesBtn" class="btn btn-ghost" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12.5 8H3.5M7 4.5L3.5 8 7 11.5"/>
+                </svg>
+                <span>Archives</span>
+              </button>
+              <span id="restoreDirectionBadge" class="tag tag-accent direction-pill"></span>
+              <span id="restoreArchiveName" class="mono muted trunc-path"></span>
+            </div>
+            <h2 class="section-heading">Archive Sessions</h2>
+            <div class="toolbar">
+              <div id="restoreAppChips" class="seg-group" role="tablist" aria-label="Filter archive by tool"></div>
+              <div class="toolbar-right">
+                <input id="restoreSearch" type="search" placeholder="Filter archive sessions…" aria-label="Filter archive sessions">
+                <button id="restoreSelectAllBtn" class="btn btn-ghost" type="button">Select All</button>
+              </div>
+            </div>
+            <div id="restoreTreeWrap" class="panel list-surface"></div>
+            <div class="action-bar selection-dock">
+              <div id="restoreSelectionMeter" class="meter-text" aria-live="polite">0 sessions selected</div>
+              <div class="action-btns">
+                <button id="toDestMapBtn" class="btn btn-primary" type="button">
+                  <span>Map Project Folders</span>
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3.5 8h9M9 4.5L12.5 8 9 11.5"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="restoreStepDest" class="restore-step hidden">
+            <div class="step-nav">
+              <button id="backToRestoreSessionsBtn" class="btn btn-ghost" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12.5 8H3.5M7 4.5L3.5 8 7 11.5"/>
+                </svg>
+                <span>Sessions</span>
+              </button>
+              <div class="field-inline">
+                <label class="field-label" for="conflictPolicySelect">Conflict policy</label>
+                <select id="conflictPolicySelect">
+                  <option value="smart">Smart (Semantic Newest + Turn Guardrail)</option>
+                  <option value="keep-newer">Keep Newer (Timestamp)</option>
+                  <option value="keep-richer">Keep Richer (More Turns/Steps)</option>
+                  <option value="skip-existing">Skip Existing (Additive Only)</option>
+                  <option value="prefer-archive">Prefer Archive (Quarantine First)</option>
+                </select>
+              </div>
+            </div>
+            <h2 class="section-heading">Project Folder Mapping</h2>
+            <div id="destMapWrap" class="panel table-panel"></div>
+            <div class="action-bar selection-dock">
+              <span class="dock-hint muted">Map one session and apply across the same source project or save to PathMap.</span>
+              <div class="action-btns">
+                <button id="runPreflightPlanBtn" class="btn btn-primary" type="button">
+                  <span>Pre-flight &amp; Dry Run</span>
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3.5 8h9M9 4.5L12.5 8 9 11.5"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="restoreStepPlan" class="restore-step hidden">
+            <div class="step-nav">
+              <button id="backToDestBtn" class="btn btn-ghost" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12.5 8H3.5M7 4.5L3.5 8 7 11.5"/>
+                </svg>
+                <span>Destinations</span>
+              </button>
+              <button id="recheckPreflightBtn" class="btn btn-ghost" type="button">Re-check</button>
+            </div>
+            <h2 id="preflightHeading" class="section-heading">Pre-flight Checks</h2>
+            <div id="preflightCard" class="panel"></div>
+            <h2 id="planHeading" class="section-heading">Dry-Run Plan</h2>
+            <div id="planSummaryCard" class="panel"></div>
+            <div class="action-bar selection-dock">
+              <span class="dock-hint muted">Replaced files are moved to <code>.sessionbridge-prerestore-*</code>.</span>
+              <div class="action-btns">
+                <button id="applyRestoreBtn" class="btn btn-primary" type="button">Apply Restore</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- HOSTTIER VPC VIEW -->
+        <section id="view-remote" class="view">
+          <div class="view-header">
+            <h1>HostTier VPC (SFTP)</h1>
+            <button id="testRemoteBtn" class="btn btn-secondary" type="button">Test Connection</button>
+          </div>
+          <h2 class="section-heading">Connection &amp; Encryption</h2>
+          <div class="panel">
+            <div class="form-grid">
+              <label class="check-field"><input type="checkbox" id="remEnabled"> Enable VPC sync on backup</label>
+              <label>Host / IP <input type="text" id="remHost" placeholder="198.51.100.10"></label>
+              <label>SSH Port <input type="number" id="remPort" value="22"></label>
+              <label>Username <input type="text" id="remUser" placeholder="david"></label>
+              <label>Auth Method
+                <select id="remAuth">
+                  <option value="password">Password</option>
+                  <option value="key">SSH Private Key</option>
+                </select>
+              </label>
+              <label>SSH Password <span id="remPwSaved" class="tag tag-ok hidden">Saved</span>
+                <input type="password" id="remPassword" placeholder="Leave blank to keep existing">
+              </label>
+              <label>SSH Key Path <input type="text" id="remKeyPath" placeholder="~/.ssh/id_ed25519"></label>
+              <label>Remote Shared Folder <input type="text" id="remDir" placeholder="/backups/sessionbridge"></label>
+              <label class="check-field"><input type="checkbox" id="remEncrypt"> Encrypt archives (.tar.zst.enc)</label>
+              <label>Archive Passphrase <span id="remArchPwSaved" class="tag tag-ok hidden">Saved</span>
+                <input type="password" id="remArchPass" placeholder="Passphrase for .tar.zst.enc">
+              </label>
+              <label>Retention (keep latest N, 0 = all) <input type="number" id="remKeepLast" value="0" min="0"></label>
+              <div class="form-actions">
+                <button id="saveRemoteBtn" class="btn btn-primary" type="button">Save VPC Settings</button>
+                <span id="remoteTestBadge" class="muted"></span>
+              </div>
+            </div>
+          </div>
+          <div class="section-head">
+            <h2>Remote Archives</h2>
+            <button id="refreshRemoteListBtn" class="btn btn-ghost" type="button">Refresh</button>
+          </div>
+          <div id="remoteArchivesTable" class="panel table-panel"></div>
+        </section>
+
+        <!-- HISTORY & ROLLBACK VIEW -->
+        <section id="view-history" class="view">
+          <div class="view-header">
+            <h1>History &amp; Rollback</h1>
+            <div class="action-btns">
+              <button id="cleanQuarantineBtn" class="btn btn-secondary" type="button">Clean Quarantine (&gt;7d)</button>
+              <button id="refreshHistoryBtn" class="btn btn-ghost" type="button">Refresh</button>
+            </div>
+          </div>
+          <h2 class="section-heading">Restore Journals</h2>
+          <div id="journalsList" class="panel table-panel"></div>
+          <h2 class="section-heading">Operation Log</h2>
+          <div id="historyTable" class="panel table-panel"></div>
+        </section>
+
+        <!-- PATHS & PRESETS VIEW -->
+        <section id="view-settings" class="view">
+          <div class="view-header">
+            <h1>Paths, PathMap &amp; Presets</h1>
+            <button id="saveSettingsBtn" class="btn btn-primary" type="button">Save Settings</button>
+          </div>
+          <h2 class="section-heading">Preferences</h2>
+          <div class="panel">
+            <div class="form-grid">
+              <label>Default UI on launch
+                <select id="prefUIMode">
+                  <option value="gui">Desktop GUI</option>
+                  <option value="tui">Bubble Tea Terminal UI</option>
+                </select>
+              </label>
+              <label>Backup Staging Temp Dir (optional)
+                <input type="text" id="prefTempDir" placeholder="Defaults to archive folder (avoids /tmp)">
+              </label>
+            </div>
+          </div>
+          <h2 class="section-heading">Detected App Roots</h2>
+          <div id="rootsList" class="panel"></div>
+          <h2 class="section-heading heading-with-icon">
+            <span>Windows</span>
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/>
+            </svg>
+            <span>Linux PathMap</span>
+          </h2>
+          <div class="panel">
+            <div id="pathMapList"></div>
+            <div class="inline-add">
+              <input id="pmWin" type="text" placeholder="Windows path (e.g. G:\Office Work)">
+              <input id="pmLin" type="text" placeholder="Linux path (e.g. /home/david/Documents/office)">
+              <button id="addPathMapBtn" class="btn btn-secondary" type="button">Add Pair</button>
+            </div>
+          </div>
+          <h2 class="section-heading">Named Presets</h2>
+          <div class="panel">
+            <div id="presetsList"></div>
+            <div class="inline-add">
+              <input id="presetName" type="text" placeholder="Preset name (e.g. win11-to-omarchy)">
+              <label class="check-inline"><input type="checkbox" id="presetUpload"> Upload VPC</label>
+              <label class="check-inline"><input type="checkbox" id="presetVerify" checked> Verify</label>
+              <button id="addPresetBtn" class="btn btn-secondary" type="button">Save Preset</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATIONS -->
+  <div id="toastRegion" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- ACCESSIBLE DIALOG MODAL -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div id="modalCard" class="modal" tabindex="-1">
+      <div class="modal-head">
+        <h2 id="modalTitle">Working</h2>
+        <button id="modalCloseBtn" class="btn btn-ghost btn-icon-only hidden" type="button" aria-label="Close dialog">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFoot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

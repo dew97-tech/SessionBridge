@@ -27,43 +27,50 @@ import (
 	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/proc"
 	"sessionbridge/internal/profile"
+	"sessionbridge/internal/progress"
 	"sessionbridge/internal/redact"
 	"sessionbridge/internal/sqlitesnap"
 )
 
 // Options control a restore.
 type Options struct {
-	Archive    string
-	Profiles   []string          // subset of the archive's profiles; empty = all
-	Sessions   []string          // session keys: restore only these (add/update, never remove others)
-	Targets    map[string]string // session key -> project folder on this machine (overrides PathMap)
-	PathMap    pathmap.Map
-	Yes        bool   // false = print plan only
-	SafetyDest string // where the pre-restore safety backup and journal go
-	Overrides  map[string]string
-	Procs      proc.Lister
-	Versions   func([]proc.Process) map[string]string
-	Now        func() time.Time
-	Log        io.Writer
+	Archive         string
+	Profiles        []string          // subset of the archive's profiles; empty = all
+	Sessions        []string          // session keys: restore only these (add/update, never remove others)
+	Targets         map[string]string // session key -> project folder on this machine (overrides PathMap)
+	PathMap         pathmap.Map
+	Policy          string            // smart (default), keep-newer, keep-richer, skip-existing, prefer-archive
+	ConflictChoices map[string]string // session key or rel -> "live" or "archive"
+	Yes             bool              // false = print plan only
+	SafetyDest      string            // where the pre-restore safety backup and journal go
+	Overrides       map[string]string
+	Procs           proc.Lister
+	Versions        func([]proc.Process) map[string]string
+	Now             func() time.Time
+	Progress        progress.Func
+	Log             io.Writer
 }
 
-// KeptFile is a live file left alone because it is newer than the archived copy.
+// KeptFile is a live file left alone because it is newer or kept by conflict policy.
 type KeptFile struct{ Rel, Reason string }
 
 // RootPlan is what will happen to one root.
 type RootPlan struct {
-	Profile  string
-	RootID   string
-	Dir      string
-	Root     profile.Root
-	Add      []string                   // in archive, not on disk
-	Replace  []string                   // in both
-	Remove   []string                   // on disk (selected), not in archive -> quarantined
-	Kept     []KeptFile                 // session mode: newer live copy kept
-	Dest     map[string]string          // archive rel -> target rel when they differ (project folder moved)
-	Rewrite  map[string]pathmap.Rewrite // archive rel -> path rewrite for its contents
-	Kinds    map[string]string
-	Creating bool
+	Profile   string
+	RootID    string
+	Dir       string
+	Root      profile.Root
+	Add       []string                   // in archive, not on disk
+	Replace   []string                   // in both, will overwrite (after quarantine)
+	Remove    []string                   // on disk (selected), not in archive -> quarantined
+	Identical []string                   // in both, identical SHA-256 -> skipped
+	Kept      []KeptFile                 // session mode: live copy kept
+	Conflicts []ConflictInfo             // diverged files flagged by smart policy
+	Warnings  []string                   // per-root warnings
+	Dest      map[string]string          // archive rel -> target rel when they differ (project folder moved)
+	Rewrite   map[string]pathmap.Rewrite // archive rel -> path rewrite for its contents
+	Kinds     map[string]string
+	Creating  bool
 }
 
 // Result of an applied restore.
@@ -72,6 +79,11 @@ type Result struct {
 	SafetyBackup string
 	Quarantine   []string
 	Journal      string
+	Added        []string
+	DBSnapshots  []DBSnapshot
+	Identical    int
+	Kept         int
+	Warnings     []string
 }
 
 func (rp RootPlan) target(rel string) string {
@@ -147,6 +159,7 @@ func Run(o Options) (*Result, error) {
 		}
 		return nil
 	}
+	progress.Emit(o.Progress, progress.Event{Stage: "Planning", Label: "Checking running apps and building plan"})
 	if err := checkClosed(); err != nil {
 		return nil, err
 	}
@@ -167,6 +180,11 @@ func Run(o Options) (*Result, error) {
 	}
 	printPlan(o.Log, m, plans)
 	res := &Result{Plan: plans}
+	for _, rp := range plans {
+		res.Identical += len(rp.Identical)
+		res.Kept += len(rp.Kept)
+		res.Warnings = append(res.Warnings, rp.Warnings...)
+	}
 	if !o.Yes {
 		fmt.Fprintln(o.Log, "\ndry run: nothing changed. Re-run with --yes to apply.")
 		return res, nil
@@ -175,6 +193,7 @@ func Run(o Options) (*Result, error) {
 	// 1. Whole-profile restores replace everything selectable: back it all up first.
 	// Session restores touch few files; each one they replace is kept in quarantine instead.
 	if !sessionMode {
+		progress.Emit(o.Progress, progress.Event{Stage: "Safety Backup", Label: "Creating pre-restore snapshot"})
 		var names []string
 		for _, pe := range entries {
 			names = append(names, pe.Name)
@@ -196,18 +215,34 @@ func Run(o Options) (*Result, error) {
 	ts := o.Now().UTC().Format("20060102T150405Z")
 	staging := filepath.Join(filepath.Dir(plans[0].Dir), ".sessionbridge-restore-"+ts)
 	defer os.RemoveAll(staging)
+	rootStagings := map[string]string{}
+	defer func() {
+		for _, d := range rootStagings {
+			os.RemoveAll(d)
+		}
+	}()
 	want := map[string]bool{}
 	for _, rp := range plans {
 		for _, rel := range append(append([]string{}, rp.Add...), rp.Replace...) {
 			want[rp.Profile+"/"+rp.RootID+"/"+rel] = true
 		}
 	}
-	if _, err := archive.Extract(o.Archive, staging, func(f archive.FileEntry) bool { return want[f.Path] }); err != nil {
+	if _, err := archive.ExtractWithProgress(o.Archive, staging, func(f archive.FileEntry) bool { return want[f.Path] }, o.Progress); err != nil {
 		return nil, fmt.Errorf("archive verification failed, nothing changed: %w", err)
 	}
 
 	// 3. Put this machine's secrets back into redacted files and rewrite paths, before going live.
+	// Move staged files onto each root's own volume if different from plans[0].Dir so Step 4 renames are atomic.
+	progress.Emit(o.Progress, progress.Event{Stage: "Preparing", Label: "Restoring secrets and rewriting paths"})
 	for _, rp := range plans {
+		rStage := staging
+		if filepath.Dir(rp.Dir) != filepath.Dir(plans[0].Dir) {
+			key := rp.Profile + "/" + rp.RootID
+			if _, ok := rootStagings[key]; !ok {
+				rootStagings[key] = filepath.Join(filepath.Dir(rp.Dir), ".sessionbridge-restore-"+ts+"-"+rp.Profile+"-"+rp.RootID)
+			}
+			rStage = rootStagings[key]
+		}
 		for _, rel := range append(append([]string{}, rp.Add...), rp.Replace...) {
 			staged := filepath.Join(staging, rp.Profile, rp.RootID, filepath.FromSlash(rel))
 			live := filepath.Join(rp.Dir, filepath.FromSlash(rp.target(rel)))
@@ -223,6 +258,12 @@ func Run(o Options) (*Result, error) {
 			if st, err := os.Stat(live); err == nil {
 				os.Chmod(staged, st.Mode().Perm())
 			}
+			if rStage != staging {
+				dstStaged := filepath.Join(rStage, rp.Profile, rp.RootID, filepath.FromSlash(rel))
+				if err := moveFile(staged, dstStaged); err != nil {
+					return nil, fmt.Errorf("stage %s on target volume: %w (nothing changed)", rel, err)
+				}
+			}
 		}
 	}
 
@@ -231,9 +272,16 @@ func Run(o Options) (*Result, error) {
 		return nil, fmt.Errorf("%w (nothing changed)", err)
 	}
 
-	// 4. Swap. Every move is journaled; on failure the moves are undone in reverse.
+	// 4. Swap. Every move is journaled; on failure the moves and DB snapshots are undone in reverse.
+	progress.Emit(o.Progress, progress.Event{Stage: "Swapping", Label: "Applying restored files atomically"})
 	var moves []move
+	var dbSnaps []DBSnapshot
 	undo := func() {
+		for i := len(dbSnaps) - 1; i >= 0; i-- {
+			if err := restoreDBSnapshot(dbSnaps[i].LivePath, dbSnaps[i].SnapshotPath); err != nil {
+				fmt.Fprintf(o.Log, "UNDO DB FAILED %s: %v\n", dbSnaps[i].LivePath, err)
+			}
+		}
 		for i := len(moves) - 1; i >= 0; i-- {
 			if err := moveFile(moves[i].To, moves[i].From); err != nil {
 				fmt.Fprintf(o.Log, "UNDO FAILED %s -> %s: %v\n", moves[i].To, moves[i].From, err)
@@ -248,7 +296,12 @@ func Run(o Options) (*Result, error) {
 		return nil
 	}
 	quarantines := map[string]bool{}
+	var addedPaths []string
 	for _, rp := range plans {
+		rStage := staging
+		if d, ok := rootStagings[rp.Profile+"/"+rp.RootID]; ok {
+			rStage = d
+		}
 		q := filepath.Join(filepath.Dir(rp.Dir), QuarantinePrefix+ts, rp.Profile+"-"+rp.RootID)
 		for _, rel := range append(append([]string{}, rp.Replace...), rp.Remove...) {
 			if err := quarantine(do, rp.Dir, q, rp.target(rel), true); err != nil {
@@ -257,22 +310,32 @@ func Run(o Options) (*Result, error) {
 			}
 			quarantines[q] = true
 		}
+		addSet := map[string]bool{}
+		for _, rel := range rp.Add {
+			addSet[rel] = true
+		}
 		for _, rel := range append(append([]string{}, rp.Add...), rp.Replace...) {
 			// orphaned SQLite sidecars next to a file being placed would corrupt it
 			if err := quarantine(do, rp.Dir, q, rp.target(rel), false); err != nil {
 				undo()
 				return nil, fmt.Errorf("quarantine sidecars of %s: %w (rolled back)", rel, err)
 			}
-			from := filepath.Join(staging, rp.Profile, rp.RootID, filepath.FromSlash(rel))
-			if err := do(from, filepath.Join(rp.Dir, filepath.FromSlash(rp.target(rel)))); err != nil {
+			from := filepath.Join(rStage, rp.Profile, rp.RootID, filepath.FromSlash(rel))
+			to := filepath.Join(rp.Dir, filepath.FromSlash(rp.target(rel)))
+			if err := do(from, to); err != nil {
 				undo()
 				return nil, fmt.Errorf("place %s: %w (rolled back)", rel, err)
+			}
+			if addSet[rel] {
+				addedPaths = append(addedPaths, to)
 			}
 		}
 	}
 	// 5. Session mode: put each restored Antigravity conversation back into its index.
 	if sessionMode {
-		n, err := upsertSummaries(plans, chosen, rewrites, ts, quarantines, o.Log)
+		progress.Emit(o.Progress, progress.Event{Stage: "Indexing", Label: "Updating conversation summaries index"})
+		n, snaps, err := upsertSummaries(plans, chosen, rewrites, ts, quarantines, o.Log)
+		dbSnaps = append(dbSnaps, snaps...)
 		if err != nil {
 			undo()
 			return nil, fmt.Errorf("update conversation index: %w (files rolled back)", err)
@@ -285,17 +348,34 @@ func Run(o Options) (*Result, error) {
 		res.Quarantine = append(res.Quarantine, q)
 	}
 	sort.Strings(res.Quarantine)
+	res.Added = addedPaths
+	res.DBSnapshots = dbSnaps
 
+	var profNames []string
+	for _, pe := range entries {
+		profNames = append(profNames, pe.Name)
+	}
 	jpath := filepath.Join(o.SafetyDest, "restore-"+ts+".journal.json")
-	j, _ := json.MarshalIndent(map[string]any{"archive": o.Archive, "safety_backup": res.SafetyBackup, "quarantine": res.Quarantine, "moves": moves}, "", "  ")
-	if err := os.MkdirAll(o.SafetyDest, 0o755); err == nil && os.WriteFile(jpath, j, 0o644) == nil {
+	jObj := Journal{
+		Timestamp:    o.Now().UTC(),
+		Archive:      o.Archive,
+		Profiles:     profNames,
+		SafetyBackup: res.SafetyBackup,
+		Quarantine:   res.Quarantine,
+		Moves:        moves,
+		Added:        addedPaths,
+		DBSnapshots:  dbSnaps,
+	}
+	j, _ := json.MarshalIndent(jObj, "", "  ")
+	if err := os.MkdirAll(o.SafetyDest, 0o700); err == nil && os.WriteFile(jpath, j, 0o600) == nil {
 		res.Journal = jpath
 	}
 	n := 0
 	for _, rp := range plans {
 		n += len(rp.Add) + len(rp.Replace)
 	}
-	fmt.Fprintf(o.Log, "restored %d files. Replaced files kept in:\n  %s\njournal: %s\n", n, strings.Join(res.Quarantine, "\n  "), res.Journal)
+	fmt.Fprintf(o.Log, "restored %d files (%d identical skipped, %d kept). Replaced files kept in:\n  %s\njournal: %s\n",
+		n, res.Identical, res.Kept, strings.Join(res.Quarantine, "\n  "), res.Journal)
 	return res, nil
 }
 
@@ -465,6 +545,8 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 	var plans []RootPlan
 	rewrites := map[string]pathmap.Rewrite{}
 	seen := map[string]bool{}
+	liveSummaryRows := map[string]map[string]sqlitesnap.Row{} // dir -> convID -> Row
+	cdSubdirs := map[string]string{}                         // dir -> unique org/user subdir
 	for _, s := range chosen {
 		rw := sessionRewrite(s, o, cross)
 		rewrites[s.Key] = rw
@@ -506,6 +588,19 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 					}
 					rp.Creating = true
 				}
+				if strings.HasPrefix(parts[0], "antigravity") {
+					sdb := filepath.Join(rp.Dir, "conversation_summaries.db")
+					if sqlitesnap.IsSQLite(sdb) {
+						if rows, rerr := sqlitesnap.ReadRows(sdb, "conversation_summaries", "conversation_id"); rerr == nil {
+							liveSummaryRows[rp.Dir] = rows
+						}
+					}
+				}
+				if parts[0] == "claude-desktop" && cross {
+					if sub, ok := detectClaudeDesktopSubdir(rp.Dir); ok {
+						cdSubdirs[rp.Dir] = sub
+					}
+				}
 				plans = append(plans, rp)
 				i = len(plans) - 1
 				idx[key] = i
@@ -517,13 +612,28 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 			}
 			if parts[0] == "claude-code" && oldDir != newDir && strings.HasPrefix(rel, "projects/"+oldDir+"/") {
 				plans[i].Dest[rel] = "projects/" + newDir + "/" + strings.TrimPrefix(rel, "projects/"+oldDir+"/")
+			} else if parts[0] == "claude-desktop" && cross {
+				if remapped := remapClaudeDesktopRel(rel, cdSubdirs[plans[i].Dir]); remapped != rel {
+					plans[i].Dest[rel] = remapped
+				}
 			}
 			live := filepath.Join(plans[i].Dir, filepath.FromSlash(plans[i].target(rel)))
 			if _, err := os.Stat(live); err == nil {
-				if ok, reason := shouldReplace(live, archivedFiles[ap]); ok {
+				var liveRow sqlitesnap.Row
+				if rows := liveSummaryRows[plans[i].Dir]; rows != nil {
+					liveRow = rows[s.ID]
+				}
+				dec := decideFile(o.Policy, o.ConflictChoices, s.Key, rel, live, archivedFiles[ap], liveRow, s.SummaryRow)
+				if dec.conflict != nil {
+					plans[i].Conflicts = append(plans[i].Conflicts, *dec.conflict)
+				}
+				switch dec.action {
+				case "identical":
+					plans[i].Identical = append(plans[i].Identical, rel)
+				case "replace":
 					plans[i].Replace = append(plans[i].Replace, rel)
-				} else {
-					plans[i].Kept = append(plans[i].Kept, KeptFile{rel, reason})
+				default:
+					plans[i].Kept = append(plans[i].Kept, KeptFile{rel, dec.reason})
 				}
 			} else {
 				plans[i].Add = append(plans[i].Add, rel)
@@ -619,8 +729,8 @@ func shouldReplace(livePath string, archived archive.FileEntry) (bool, string) {
 // upsertSummaries writes archived index rows into each Antigravity root's
 // conversation_summaries.db in one transaction per DB, after snapshotting that DB into the
 // quarantine folder. Sessions whose conversation file was kept (newer live copy) keep their
-// live row too.
-func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites map[string]pathmap.Rewrite, ts string, quarantines map[string]bool, log io.Writer) (int, error) {
+// live row too. Returns rows written, snapshots taken (for multi-DB rollback), and any error.
+func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites map[string]pathmap.Rewrite, ts string, quarantines map[string]bool, log io.Writer) (int, []DBSnapshot, error) {
 	dirs := map[string]string{}
 	kept := map[string]bool{}
 	for _, rp := range plans {
@@ -690,23 +800,24 @@ func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites m
 		rows[db] = append(rows[db], row)
 	}
 	n := 0
-	// shortcut: one transaction per DB; a failure in the 2nd DB leaves the 1st written. Only
-	// matters when one restore spans two Antigravity variants; upgrade if that becomes common.
+	var snaps []DBSnapshot
 	for _, db := range order {
 		q := filepath.Join(filepath.Dir(filepath.Dir(db)), QuarantinePrefix+ts, filepath.Base(filepath.Dir(db))+"-index")
 		if err := os.MkdirAll(q, 0o700); err != nil {
-			return n, err
+			return n, snaps, err
 		}
-		if _, err := sqlitesnap.Snapshot(db, filepath.Join(q, "conversation_summaries.db.before-restore"), false); err != nil {
-			return n, err
+		snapPath := filepath.Join(q, "conversation_summaries.db.before-restore")
+		if _, err := sqlitesnap.Snapshot(db, snapPath, false); err != nil {
+			return n, snaps, err
 		}
 		quarantines[q] = true
+		snaps = append(snaps, DBSnapshot{LivePath: db, SnapshotPath: snapPath})
 		if err := sqlitesnap.UpsertRows(db, "conversation_summaries", rows[db]); err != nil {
-			return n, err
+			return n, snaps, err
 		}
 		n += len(rows[db])
 	}
-	return n, nil
+	return n, snaps, nil
 }
 
 func printPlan(w io.Writer, m *archive.Manifest, plans []RootPlan) {
@@ -716,7 +827,8 @@ func printPlan(w io.Writer, m *archive.Manifest, plans []RootPlan) {
 		if rp.Creating {
 			note = "  (directory will be created)"
 		}
-		fmt.Fprintf(w, "%-16s %-6s %s%s\n  add %d, replace %d, remove->quarantine %d\n", rp.Profile, rp.RootID, rp.Dir, note, len(rp.Add), len(rp.Replace), len(rp.Remove))
+		fmt.Fprintf(w, "%-16s %-6s %s%s\n  add %d, replace %d, identical %d, keep %d, remove->quarantine %d\n",
+			rp.Profile, rp.RootID, rp.Dir, note, len(rp.Add), len(rp.Replace), len(rp.Identical), len(rp.Kept), len(rp.Remove))
 		for _, rel := range append(append([]string{}, rp.Add...), rp.Replace...) {
 			if d, ok := rp.Dest[rel]; ok {
 				fmt.Fprintf(w, "    → %s\n", d)
@@ -724,6 +836,9 @@ func printPlan(w io.Writer, m *archive.Manifest, plans []RootPlan) {
 		}
 		for _, k := range rp.Kept {
 			fmt.Fprintf(w, "    = keep live %s (%s)\n", k.Rel, k.Reason)
+		}
+		for _, c := range rp.Conflicts {
+			fmt.Fprintf(w, "    ! conflict %s: %s (live=%d turns, archive=%d turns)\n", c.Rel, c.Reason, c.LiveTurns, c.ArchiveTurns)
 		}
 		for i, rel := range rp.Remove {
 			if i == 10 {

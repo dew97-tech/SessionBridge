@@ -17,6 +17,8 @@ var (
 	stArt    = lipgloss.NewStyle().Foreground(lipgloss.Color("110"))
 	stKey    = lipgloss.NewStyle().Foreground(lipgloss.Color("141")).Bold(true)
 	stFilled = lipgloss.NewStyle().Foreground(lipgloss.Color("78"))
+	stChipOn = lipgloss.NewStyle().Foreground(lipgloss.Color("16")).Background(lipgloss.Color("110")).Bold(true).Padding(0, 1)
+	stChip   = lipgloss.NewStyle().Faint(true).Padding(0, 1)
 )
 
 // bannerMinHeight is the terminal height from which the logo banner is shown.
@@ -107,15 +109,46 @@ func tick() tea.Cmd {
 	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
-// working is the spinner, a bouncing bar and the elapsed time.
+// working renders the spinner, real progress bar (when total > 0) or bouncing bar, and elapsed time.
 func (m model) working() string {
-	const w = 24
-	p := m.frame % (2 * (w - 1))
-	if p >= w {
-		p = 2*(w-1) - p
+	const w = 28
+	var bar string
+	var pct string
+	if m.progEv.BytesTotal > 0 {
+		n := int((m.progEv.BytesDone * w) / m.progEv.BytesTotal)
+		if n > w {
+			n = w
+		}
+		bar = stFilled.Render(strings.Repeat("█", n)) + stDim.Render(strings.Repeat("░", w-n))
+		pct = fmt.Sprintf(" %3d%% (%s / %s)", (m.progEv.BytesDone*100)/m.progEv.BytesTotal, human(m.progEv.BytesDone), human(m.progEv.BytesTotal))
+	} else if m.progEv.Total > 0 {
+		n := (m.progEv.Index * w) / m.progEv.Total
+		if n > w {
+			n = w
+		}
+		bar = stFilled.Render(strings.Repeat("█", n)) + stDim.Render(strings.Repeat("░", w-n))
+		pct = fmt.Sprintf(" %d/%d", m.progEv.Index, m.progEv.Total)
+	} else {
+		p := m.frame % (2 * (w - 1))
+		if p >= w {
+			p = 2*(w-1) - p
+		}
+		bar = stArt.Render(strings.Repeat("░", p) + "█" + strings.Repeat("░", w-1-p))
 	}
-	bar := strings.Repeat("░", p) + "█" + strings.Repeat("░", w-1-p)
-	return fmt.Sprintf("%s %s\n\n  ▕%s▏  %s", stArt.Render(spinFrames[m.frame%len(spinFrames)]), m.text, stArt.Render(bar), stDim.Render(time.Since(m.started).Truncate(time.Second).String()))
+	label := m.text
+	if m.progEv.Stage != "" {
+		label = m.progEv.Stage
+		if m.progEv.Label != "" {
+			label += " · " + m.progEv.Label
+		}
+	}
+	return fmt.Sprintf("%s %s\n\n  ▕%s▏%s  %s",
+		stArt.Render(spinFrames[m.frame%len(spinFrames)]),
+		label,
+		bar,
+		pct,
+		stDim.Render(time.Since(m.started).Truncate(time.Second).String()),
+	)
 }
 
 // emptyArt is a small empty-box drawing with a message beside it.

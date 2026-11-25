@@ -10,16 +10,19 @@ import (
 type Item struct {
 	Key, Profile, Title, Project, Format string
 	ProjectPath                          string // full folder, used as a restore destination choice
+	PrimaryPath                          string // primary conversation file on disk
+	MessageCount                         int
 	Updated                              time.Time
 	Size                                 int64
 }
 
 // Group is "<app> · <project>".
 type Group struct {
-	Label  string
-	Items  []Item
-	Open   bool
-	latest time.Time
+	Label   string
+	Profile string
+	Items   []Item
+	Open    bool
+	latest  time.Time
 }
 
 // Line addresses a visible row: Item == -1 is the group header.
@@ -27,9 +30,11 @@ type Line struct{ Group, Item int }
 
 // Tree is the selectable, filterable session list.
 type Tree struct {
-	Groups []*Group
-	Sel    map[string]bool
-	Filter string
+	Groups        []*Group
+	Sel           map[string]bool
+	Filter        string
+	ProfileFilter string // empty = all profiles
+	SortMode      string // "", "newest", "largest", "name"
 }
 
 var appNames = map[string]string{
@@ -53,7 +58,7 @@ func NewTree(items []Item) *Tree {
 		label := AppName(it.Profile) + " · " + it.Project
 		g, ok := idx[label]
 		if !ok {
-			g = &Group{Label: label}
+			g = &Group{Label: label, Profile: it.Profile}
 			idx[label] = g
 			t.Groups = append(t.Groups, g)
 		}
@@ -62,14 +67,39 @@ func NewTree(items []Item) *Tree {
 			g.latest = it.Updated
 		}
 	}
-	for _, g := range t.Groups {
-		sort.SliceStable(g.Items, func(i, j int) bool { return g.Items[i].Updated.After(g.Items[j].Updated) })
-	}
-	sort.SliceStable(t.Groups, func(i, j int) bool { return t.Groups[i].latest.After(t.Groups[j].latest) })
+	t.Resort()
 	return t
 }
 
+// Resort reorders groups and items according to SortMode.
+func (t *Tree) Resort() {
+	switch t.SortMode {
+	case "largest":
+		for _, g := range t.Groups {
+			sort.SliceStable(g.Items, func(i, j int) bool { return g.Items[i].Size > g.Items[j].Size })
+		}
+		sort.SliceStable(t.Groups, func(i, j int) bool { return t.Groups[i].GroupSize() > t.Groups[j].GroupSize() })
+	case "name":
+		for _, g := range t.Groups {
+			sort.SliceStable(g.Items, func(i, j int) bool {
+				return strings.ToLower(g.Items[i].Title) < strings.ToLower(g.Items[j].Title)
+			})
+		}
+		sort.SliceStable(t.Groups, func(i, j int) bool {
+			return strings.ToLower(t.Groups[i].Label) < strings.ToLower(t.Groups[j].Label)
+		})
+	default:
+		for _, g := range t.Groups {
+			sort.SliceStable(g.Items, func(i, j int) bool { return g.Items[i].Updated.After(g.Items[j].Updated) })
+		}
+		sort.SliceStable(t.Groups, func(i, j int) bool { return t.Groups[i].latest.After(t.Groups[j].latest) })
+	}
+}
+
 func (t *Tree) matches(g *Group, it Item) bool {
+	if t.ProfileFilter != "" && it.Profile != t.ProfileFilter {
+		return false
+	}
 	if t.Filter == "" {
 		return true
 	}
