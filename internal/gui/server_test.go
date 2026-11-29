@@ -53,7 +53,7 @@ func TestGUIServerAuthBootstrapAndSecretRedaction(t *testing.T) {
 	}
 
 	// Mutating endpoints must reject GET requests even with a valid session cookie.
-	for _, route := range []string{"/api/ui/quit", "/api/sync/run", "/api/pathmap/sync"} {
+	for _, route := range []string{"/api/ui/quit", "/api/sync/run", "/api/pathmap/sync", "/api/remote/rename-dir"} {
 		req = httptest.NewRequest(http.MethodGet, route, nil)
 		req.Host = "127.0.0.1:8080"
 		req.AddCookie(&http.Cookie{Name: "sb_token", Value: s.token})

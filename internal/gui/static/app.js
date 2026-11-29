@@ -8,6 +8,7 @@ const ICO = {
   arrowRight: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9M9 4.5L12.5 8 9 11.5"/></svg>',
   arrowUp: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7"/></svg>',
   warn: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2L1.8 13.2h12.4L8 2.2zM8 6.4v3.2M8 11.6h.01"/></svg>',
+  ok: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M5.2 8.2l2 2 3.8-4.2"/></svg>',
   danger: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.8v3.6M8 11h.01"/></svg>',
   inbox: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 9.5l1.6-6h8.4l1.6 6v3a1 1 0 01-1 1H3.2a1 1 0 01-1-1v-3z"/><path d="M2.2 9.5h3.3l1 1.8h3l1-1.8h3.3"/></svg>',
   cloud: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5h7.2a2.8 2.8 0 00.4-5.57A4.2 4.2 0 004 6.2a3.1 3.1 0 00.5 6.3z"/></svg>',
@@ -782,10 +783,12 @@ function buildSessionRowElement(it, selectedSet, dom, withDelete) {
   const meta = document.createElement('div');
   meta.className = 'sess-meta';
   if (withDelete) {
+    const vpsSlot = document.createElement('span');
+    applySessionVPSTag(vpsSlot, it.Key);
     const msgSpan = document.createElement('span');
     msgSpan.className = 'msg-count';
     msgSpan.textContent = it.MessageCount ? `${it.MessageCount} msgs` : '—';
-    meta.appendChild(msgSpan);
+    meta.append(vpsSlot, msgSpan);
   }
   const dateSpan = document.createElement('span');
   dateSpan.textContent = fmtDate(it.Updated);
@@ -1025,18 +1028,22 @@ function getSelectedBackupSessions() {
 
 function syncBackupSelectionUI() {
   const whole = document.getElementById('backupWholeProfiles').checked;
+  const uploadVPC = document.getElementById('backupUploadVPC').checked;
   const meter = document.getElementById('backupSummaryMeter');
   const delSlot = document.getElementById('deleteSelectedSlot');
   const delBtn = document.getElementById('deleteSelectedBtn');
+  const runBtn = document.getElementById('runBackupBtn');
   const selAllBtn = document.getElementById('backupSelectAllBtn');
+  const remDir = (state.config && state.config.remote && state.config.remote.enabled && state.config.remote.remote_dir) || '';
 
   if (whole) {
-    meter.innerHTML = '<span class="meter-primary">Whole app profiles selected</span><span class="meter-detail">Same-OS backup &amp; restore only</span>';
+    meter.innerHTML = `<span class="meter-primary">Whole app profiles selected</span><span class="meter-detail">${uploadVPC && remDir ? `Same-OS only · saves locally + uploads to ${esc(remDir)}` : 'Same-OS backup &amp; restore only'}</span>`;
     delSlot.classList.remove('is-visible');
     delBtn.disabled = true;
     delBtn.tabIndex = -1;
     delBtn.setAttribute('aria-hidden', 'true');
     selAllBtn.disabled = true;
+    runBtn.textContent = uploadVPC ? 'Back Up All & Upload' : 'Back Up All Profiles';
     return;
   }
 
@@ -1053,11 +1060,14 @@ function syncBackupSelectionUI() {
 
   if (count === 0) {
     meter.innerHTML = '<span class="meter-primary">0 sessions selected</span><span class="meter-detail">Select sessions above to back up or permanently delete</span>';
+    runBtn.textContent = uploadVPC ? 'Back Up & Upload' : 'Create Backup Archive';
   } else {
     const breakdown = Array.from(byTool.entries())
       .map(([prof, n]) => `${n} ${appPretty(prof)}`)
       .join(' · ');
-    meter.innerHTML = `<span class="meter-primary"><strong>${count}</strong> ${count === 1 ? 'session' : 'sessions'} selected · ${fmtSize(bytes)}</span><span class="meter-breakdown">${esc(breakdown)}</span>`;
+    const destNote = uploadVPC && remDir ? ` · saves locally + uploads to ${remDir}` : '';
+    meter.innerHTML = `<span class="meter-primary"><strong>${count}</strong> ${count === 1 ? 'session' : 'sessions'} selected · ${fmtSize(bytes)}</span><span class="meter-breakdown">${esc(breakdown + destNote)}</span>`;
+    runBtn.textContent = uploadVPC ? `Back Up & Upload (${count})` : `Back Up Locally (${count})`;
   }
 
   const showDel = count >= 1;
@@ -1074,6 +1084,7 @@ function syncBackupSelectionUI() {
 }
 
 document.getElementById('backupWholeProfiles').onchange = renderBackupTree;
+document.getElementById('backupUploadVPC').onchange = syncBackupSelectionUI;
 document.getElementById('backupSearch').addEventListener('input', rafDebounce(renderBackupTree));
 document.getElementById('backupSort').onchange = renderBackupTree;
 document.getElementById('backupRescanBtn').onclick = loadBackupSessions;
@@ -1119,15 +1130,20 @@ document.getElementById('runBackupBtn').onclick = () => {
 };
 
 function showBackupResult(sum) {
+  loadSyncStatus();
+  const vpcBanner = sum.remote_uploaded
+    ? `<div class="ok-banner">${ICO.ok}<div><strong>Backed up &amp; uploaded to HostTier VPC</strong><br><code>${esc(sum.remote_uploaded)}</code></div></div>`
+    : '';
   showModal('Backup Complete', `
+    ${vpcBanner}
     <div class="summary-strip">
       <div class="stat-pair"><strong>${sum.sessions_count}</strong><span class="muted">sessions</span></div>
       <div class="stat-pair"><strong>${sum.files_count}</strong><span class="muted">files</span></div>
       <div class="stat-pair"><strong>${fmtSize(sum.size_bytes)}</strong><span class="muted">compressed</span></div>
       <div class="stat-pair"><strong>${sum.redacted_count}</strong><span class="muted">secrets redacted</span></div>
     </div>
-    <p><strong>Archive:</strong> <code>${esc(sum.archive_path)}</code></p>
-    <p>${sum.verified ? '<span class="tag tag-ok">SHA-256 Verified</span>' : ''} ${sum.remote_uploaded ? `<span class="tag tag-accent">Uploaded: ${esc(sum.remote_uploaded)}</span>` : ''}</p>
+    <p><strong>Local archive:</strong> <code>${esc(sum.archive_path)}</code></p>
+    <p>${sum.verified ? '<span class="tag tag-ok">SHA-256 Verified</span>' : ''}</p>
     <p class="muted num">Completed in ${(sum.elapsed_ms / 1000).toFixed(1)}s</p>
   `, [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
 }
@@ -1970,9 +1986,39 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
 
 let latestSyncStatus = null;
 
+function applySessionVPSTag(el, key) {
+  if (!el) return;
+  if (!latestSyncStatus || !latestSyncStatus.configured || !latestSyncStatus.folder_live) {
+    el.className = 'sess-vps-placeholder';
+    el.textContent = '';
+    return;
+  }
+  const stMap = latestSyncStatus.backed_up_status || {};
+  const status = stMap[key];
+  if (status === 'synced') {
+    el.className = 'tag tag-ok sess-vps-tag';
+    el.textContent = 'On VPS';
+  } else if (status === 'outdated') {
+    el.className = 'tag tag-warn sess-vps-tag';
+    el.textContent = 'Updated';
+  } else {
+    el.className = 'tag sess-vps-tag sess-vps-local';
+    el.textContent = 'Local only';
+  }
+}
+
+function refreshSessionVPSTags() {
+  for (const [key, row] of backupDom.sessRows.entries()) {
+    const slot = row.querySelector('.sess-vps-tag, .sess-vps-placeholder');
+    applySessionVPSTag(slot, key);
+  }
+}
+
 async function loadSyncStatus(showToastOnDone = false) {
   const bar = document.getElementById('syncStatusBar');
-  const titleEl = document.getElementById('syncStatusTitle');
+  const pill = document.getElementById('syncLivePill');
+  const pillTxt = document.getElementById('syncLiveText');
+  const folderEl = document.getElementById('syncFolderPath');
   const detEl = document.getElementById('syncStatusDetail');
   const syncBtn = document.getElementById('syncNowBtn');
   if (!bar) return;
@@ -1981,40 +2027,113 @@ async function loadSyncStatus(showToastOnDone = false) {
   if (!rem || !rem.host || !rem.enabled) {
     bar.classList.add('hidden');
     latestSyncStatus = null;
+    refreshSessionVPSTags();
+    syncBackupSelectionUI();
     return;
   }
-  bar.classList.remove('hidden', 'sync-has-updates', 'sync-warn');
-  titleEl.textContent = `HostTier VPC (${rem.host})`;
-  detEl.textContent = 'Checking remote archives…';
+  bar.classList.remove('hidden');
+  pill.className = 'status-chip status-warn';
+  pillTxt.textContent = 'Checking…';
+  folderEl.textContent = `${rem.host} · ${rem.remote_dir || '/backups/sessionbridge'}`;
+  detEl.textContent = 'Verifying live folder & archive index…';
 
   try {
     const st = await api('/api/sync/status');
     latestSyncStatus = st;
     if (!st.configured) {
       bar.classList.add('hidden');
+      refreshSessionVPSTags();
       return;
     }
-    const pullN = (st.remote_newer || []).length;
-    const pushN = (st.local_newer || []).length;
-    if (st.in_sync) {
-      detEl.textContent = `In sync (${st.remote_archives} remote archive(s) · ${st.pathmap_pairs} PathMap pair(s))`;
-      syncBtn.className = 'btn btn-sm btn-secondary';
-      syncBtn.textContent = 'Sync Now';
+
+    const rdir = st.remote_dir || rem.remote_dir || '/backups/sessionbridge';
+    folderEl.textContent = st.folder_live
+      ? `${st.remote_host} · ${rdir} (${st.latency_ms} ms)`
+      : `${st.remote_host} · ${rdir}`;
+
+    if (!st.folder_live) {
+      pill.className = 'status-chip status-err';
+      pillTxt.textContent = 'VPS Offline';
+      detEl.textContent = st.error || 'Could not reach HostTier VPC folder.';
+    } else if (!st.folder_writable) {
+      pill.className = 'status-chip status-warn';
+      pillTxt.textContent = 'Read-Only';
+      detEl.textContent = 'Connected to folder, but write check failed.';
     } else {
+      pill.className = 'status-chip status-ok';
+      pillTxt.textContent = 'VPS Live';
+
+      const backed = st.backed_up_count || 0;
+      const total = st.total_local || 0;
+      const pullN = (st.remote_newer || []).length;
       const parts = [];
-      if (pullN > 0) parts.push(`${pullN} newer on VPC`);
-      if (pushN > 0) parts.push(`${pushN} local to push`);
+      if (st.remote_archives > 0 && st.latest_backup_at) {
+        parts.push(`Last backup: ${fmtDate(st.latest_backup_at)}`);
+        parts.push(`${backed} of ${total} local sessions on VPS`);
+      } else {
+        parts.push('No backups in this folder yet');
+        parts.push(`0 of ${total} local sessions on VPS`);
+      }
+      if (pullN > 0) parts.push(`${pullN} update(s) ready from another device`);
       detEl.textContent = parts.join(' · ');
-      bar.classList.add(pullN > 0 ? 'sync-has-updates' : 'sync-warn');
-      syncBtn.className = 'btn btn-sm btn-primary';
-      syncBtn.textContent = pullN > 0 && pushN > 0 ? `Sync (${pullN}↓ ${pushN}↑)` : pullN > 0 ? `Pull ${pullN} Update(s)` : `Push ${pushN} Local`;
+
+      if (pullN > 0) {
+        syncBtn.className = 'btn btn-sm btn-primary';
+        syncBtn.textContent = `Pull ${pullN} Update(s)`;
+      } else {
+        syncBtn.className = 'btn btn-sm btn-secondary';
+        syncBtn.textContent = 'Sync…';
+      }
     }
-    if (showToastOnDone) notify('Sync status refreshed.', 'ok');
+    refreshSessionVPSTags();
+    syncBackupSelectionUI();
+    if (showToastOnDone) notify('VPS folder status updated.', 'ok');
   } catch (err) {
-    bar.classList.add('sync-warn');
+    latestSyncStatus = null;
+    pill.className = 'status-chip status-err';
+    pillTxt.textContent = 'VPS Offline';
     detEl.textContent = err.message;
+    refreshSessionVPSTags();
   }
 }
+
+document.getElementById('renameRemoteDirBtn').onclick = () => {
+  const curDir = (state.config && state.config.remote && state.config.remote.remote_dir) || '/home/deploy/sessionbridge-backups';
+  showModal('Rename VPS Backup Folder', `
+    <p>Move your active HostTier VPC backup folder on <code>${esc(state.config?.remote?.host || '')}</code> to a new path and update SessionBridge settings automatically.</p>
+    <div class="confirm-phrase-wrap">
+      <label class="field-label" for="renameRemoteDirInput">New remote folder path</label>
+      <input id="renameRemoteDirInput" type="text" value="${esc(curDir)}" placeholder="/home/deploy/SessionBridge">
+    </div>
+  `, [
+    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+    { label: 'Rename on VPS', id: 'confirmRenameDirBtn', cls: 'btn-primary', onClick: async () => {
+      const inp = document.getElementById('renameRemoteDirInput');
+      const btn = document.getElementById('confirmRenameDirBtn');
+      const newDir = inp.value.trim();
+      if (!newDir) return;
+      btn.disabled = true;
+      btn.textContent = 'Renaming…';
+      try {
+        const res = await api('/api/remote/rename-dir', { method: 'POST', body: { new_dir: newDir } });
+        state.config = res.config;
+        renderRemoteForm();
+        closeModal();
+        notify(`VPS folder set to ${res.remote_dir}`, 'ok');
+        await loadSyncStatus();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Rename on VPS';
+        notify(err.message, 'err');
+      }
+    } },
+  ]);
+  const inp = document.getElementById('renameRemoteDirInput');
+  if (inp) {
+    inp.focus();
+    inp.select();
+  }
+};
 
 document.getElementById('checkSyncBtn').onclick = () => loadSyncStatus(true);
 

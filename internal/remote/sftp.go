@@ -647,6 +647,71 @@ func validateRemoteName(name string) error {
 	return nil
 }
 
+func validateRemoteDir(dir string) (string, error) {
+	d := strings.TrimSpace(dir)
+	if d == "" {
+		return "", errors.New("remote folder path is required")
+	}
+	if strings.ContainsAny(d, "\\\x00\n\r") {
+		return "", fmt.Errorf("invalid remote folder path %q", dir)
+	}
+	if !strings.HasPrefix(d, "/") {
+		return "", fmt.Errorf("remote folder path must start with '/': %q", dir)
+	}
+	clean := path.Clean(d)
+	if clean == "/" || clean == "." {
+		return "", fmt.Errorf("refusing root path %q for backup folder", dir)
+	}
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("invalid remote folder path %q", dir)
+		}
+	}
+	return clean, nil
+}
+
+// RenameDir renames the configured RemoteDir on the SFTP server to newDir,
+// or creates newDir if RemoteDir does not exist yet. Refuses if newDir already exists.
+func (c *Client) RenameDir(ctx context.Context, newDir string) (string, error) {
+	target, err := validateRemoteDir(newDir)
+	if err != nil {
+		return "", err
+	}
+	oldDir := path.Clean(strings.TrimSpace(c.cfg.RemoteDir))
+	if oldDir == target {
+		return target, nil
+	}
+
+	sc, fc, _, err := c.dial(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer sc.Close()
+	defer fc.Close()
+
+	if _, err := fc.Stat(target); err == nil {
+		return "", fmt.Errorf("target folder %s already exists on VPS; save it in HostTier VPC settings or choose another name", target)
+	}
+
+	if oldDir != "" && oldDir != "/" && oldDir != "." {
+		if st, err := fc.Stat(oldDir); err == nil && st.IsDir() {
+			if err := fc.MkdirAll(path.Dir(target)); err != nil {
+				return "", fmt.Errorf("create parent dir %s: %w", path.Dir(target), err)
+			}
+			if err := fc.Rename(oldDir, target); err != nil {
+				return "", fmt.Errorf("rename %s to %s: %w", oldDir, target, err)
+			}
+			return target, nil
+		}
+	}
+
+	if err := fc.MkdirAll(target); err != nil {
+		return "", fmt.Errorf("create remote folder %s: %w", target, err)
+	}
+	_ = fc.Chmod(target, 0o700)
+	return target, nil
+}
+
 func expandHome(p string) string {
 	if strings.HasPrefix(p, "~/") || p == "~" {
 		home, _ := os.UserHomeDir()

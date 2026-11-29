@@ -338,6 +338,12 @@ input[type="checkbox"] {
   border-color: var(--warn-border);
 }
 
+.status-err {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+}
+
 .status-chip.status-settled {
   animation: proc-settle 650ms var(--ease-out);
 }
@@ -555,32 +561,44 @@ h2 {
   align-items: center;
   gap: var(--sp-3);
   min-width: 0;
-  flex: 1 1 260px;
+  flex: 1 1 340px;
 }
 
-.sync-bar-meta .ico {
-  color: var(--accent-fg);
-}
-
-.sync-bar.sync-has-updates .sync-bar-meta .ico {
-  color: var(--ok-fg);
-}
-
-.sync-bar.sync-warn .sync-bar-meta .ico {
-  color: var(--warn-fg);
-}
-
-.sync-bar-text {
+.sync-bar-stack {
   display: flex;
-  align-items: baseline;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.sync-bar-head {
+  display: flex;
+  align-items: center;
   gap: var(--sp-2);
   flex-wrap: wrap;
   min-width: 0;
 }
 
-.sync-bar-text strong {
-  font-size: 13px;
-  font-weight: 600;
+.sync-bar-head .status-chip {
+  min-height: 26px;
+  padding: 2px 9px;
+}
+
+.sync-folder-chip {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+  max-width: 100%;
+}
+
+.sync-bar-detail {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .sync-bar-actions {
@@ -792,13 +810,31 @@ h2 {
 
 .sess-meta {
   display: grid;
-  grid-template-columns: 76px 148px 68px;
+  grid-template-columns: 78px 72px 142px 64px;
   gap: var(--sp-2);
   justify-items: end;
   align-items: center;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
+}
+
+.sess-vps-tag {
+  justify-self: start;
+  font-size: 11px;
+  padding: 1px 6px;
+}
+
+.sess-vps-local {
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--border);
+}
+
+.sess-vps-placeholder {
+  width: 1px;
+  height: 1px;
+  visibility: hidden;
 }
 
 .sess-row-readonly .sess-meta {
@@ -1464,6 +1500,7 @@ table.tbl tbody tr:hover td { background: var(--surface-2); }
 
 /* Flat Borderless Tinted Alert Strips (Zero One-Sided Stripes, Zero Nested Cards) */
 .warn-banner,
+.ok-banner,
 .danger-banner {
   display: flex;
   align-items: flex-start;
@@ -1473,6 +1510,15 @@ table.tbl tbody tr:hover td { background: var(--surface-2); }
   margin-bottom: var(--sp-3);
   font-size: 13px;
   color: var(--text);
+}
+
+.ok-banner {
+  background: var(--ok-bg);
+}
+
+.ok-banner .ico {
+  color: var(--ok-fg);
+  margin-top: 2px;
 }
 
 .warn-banner {
@@ -1721,7 +1767,7 @@ table.tbl tbody tr:hover td { background: var(--surface-2); }
     padding: var(--sp-4) calc(var(--sp-4) + env(safe-area-inset-right)) var(--sp-4) calc(var(--sp-4) + env(safe-area-inset-left));
   }
   .sess-meta {
-    grid-template-columns: 64px 128px 64px;
+    grid-template-columns: 72px 64px 128px 60px;
   }
 }
 

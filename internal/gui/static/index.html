@@ -112,17 +112,21 @@
           <div id="syncStatusBar" class="panel sync-bar hidden" aria-live="polite">
             <div class="sync-bar-inner">
               <div class="sync-bar-meta">
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M13 5.5A5.5 5.5 0 003.4 4.2M3 2.3v2.4h2.4M3 10.5a5.5 5.5 0 009.6 1.3M13 13.7v-2.4h-2.4"/>
-                </svg>
-                <div class="sync-bar-text">
-                  <strong id="syncStatusTitle">HostTier VPC Sync</strong>
-                  <span id="syncStatusDetail" class="muted num">Checking remote status…</span>
+                <div class="sync-bar-stack">
+                  <div class="sync-bar-head">
+                    <span id="syncLivePill" class="status-chip status-warn">
+                      <span class="status-dot" aria-hidden="true"></span>
+                      <span id="syncLiveText">Connecting…</span>
+                    </span>
+                    <code id="syncFolderPath" class="sync-folder-chip trunc-path">—</code>
+                    <button id="renameRemoteDirBtn" class="btn btn-sm btn-ghost" type="button" title="Rename backup folder on VPS">Rename</button>
+                  </div>
+                  <span id="syncStatusDetail" class="sync-bar-detail muted num">Checking HostTier VPC folder…</span>
                 </div>
               </div>
               <div class="sync-bar-actions">
                 <button id="checkSyncBtn" class="btn btn-sm btn-ghost" type="button">Check</button>
-                <button id="syncNowBtn" class="btn btn-sm btn-secondary" type="button">Sync Now</button>
+                <button id="syncNowBtn" class="btn btn-sm btn-secondary" type="button">Sync…</button>
               </div>
             </div>
           </div>
