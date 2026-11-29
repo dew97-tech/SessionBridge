@@ -67,10 +67,11 @@ type RootPlan struct {
 	Kept      []KeptFile                 // session mode: live copy kept
 	Conflicts []ConflictInfo             // diverged files flagged by smart policy
 	Warnings  []string                   // per-root warnings
-	Dest      map[string]string          // archive rel -> target rel when they differ (project folder moved)
-	Rewrite   map[string]pathmap.Rewrite // archive rel -> path rewrite for its contents
-	Kinds     map[string]string
-	Creating  bool
+	Dest       map[string]string          // archive rel -> target rel when they differ (project folder moved)
+	Rewrite    map[string]pathmap.Rewrite // archive rel -> path rewrite for its contents
+	ProjectIDs map[string]string
+	Kinds      map[string]string
+	Creating   bool
 }
 
 // Result of an applied restore.
@@ -166,11 +167,12 @@ func Run(o Options) (*Result, error) {
 
 	var plans []RootPlan
 	var rewrites map[string]pathmap.Rewrite // session key -> rewrite
+	var projectIDs map[string]string
 	if sessionMode {
 		if cross {
 			fmt.Fprintf(o.Log, "archive is from %s: paths rewritten for %s\n", m.OS, hostOS)
 		}
-		plans, rewrites, err = buildSessionPlan(m, entries, chosen, o, cross)
+		plans, rewrites, projectIDs, err = buildSessionPlan(m, entries, chosen, o, cross)
 		fmt.Fprintf(o.Log, "restoring %d selected sessions (other sessions are not touched)\n", len(chosen))
 	} else {
 		plans, err = buildPlan(m, entries, o.Overrides)
@@ -249,8 +251,8 @@ func Run(o Options) (*Result, error) {
 			if err := unredact(rp, rel, staged, live); err != nil {
 				return nil, fmt.Errorf("%s: %w (nothing changed)", rel, err)
 			}
-			if rw := rp.Rewrite[rel]; rw != nil {
-				if err := rewritePaths(rp, rel, staged, rw, o.Log); err != nil {
+			if rw, pid := rp.Rewrite[rel], rp.ProjectIDs[rel]; rw != nil || pid != "" {
+				if err := rewritePaths(rp, rel, staged, rw, pid, o.Log); err != nil {
 					return nil, fmt.Errorf("%s: rewrite paths: %w (nothing changed)", rel, err)
 				}
 			}
@@ -334,7 +336,7 @@ func Run(o Options) (*Result, error) {
 	// 5. Session mode: put each restored Antigravity conversation back into its index.
 	if sessionMode {
 		progress.Emit(o.Progress, progress.Event{Stage: "Indexing", Label: "Updating conversation summaries index"})
-		n, snaps, err := upsertSummaries(plans, chosen, rewrites, ts, quarantines, o.Log)
+		n, snaps, err := upsertSummaries(plans, chosen, rewrites, projectIDs, ts, quarantines, o.Log)
 		dbSnaps = append(dbSnaps, snaps...)
 		if err != nil {
 			undo()
@@ -534,7 +536,7 @@ func sessionRewrite(s archive.SessionEntry, o Options, cross bool) pathmap.Rewri
 }
 
 // buildSessionPlan adds or replaces exactly the selected sessions' files; nothing is removed.
-func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chosen []archive.SessionEntry, o Options, cross bool) ([]RootPlan, map[string]pathmap.Rewrite, error) {
+func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chosen []archive.SessionEntry, o Options, cross bool) ([]RootPlan, map[string]pathmap.Rewrite, map[string]string, error) {
 	kinds := map[string]string{}
 	archivedFiles := map[string]archive.FileEntry{}
 	for _, f := range m.Files {
@@ -544,15 +546,21 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 	idx := map[string]int{}
 	var plans []RootPlan
 	rewrites := map[string]pathmap.Rewrite{}
+	projectIDs := map[string]string{}
 	seen := map[string]bool{}
+	chosenIDs := map[string]bool{}
+	for _, s := range chosen {
+		chosenIDs[s.ID] = true
+	}
 	liveSummaryRows := map[string]map[string]sqlitesnap.Row{} // dir -> convID -> Row
+	liveProjectIDs := map[string]map[string]string{}           // dir -> normalized workspace URI -> projectId
 	cdSubdirs := map[string]string{}                         // dir -> unique org/user subdir
 	for _, s := range chosen {
 		rw := sessionRewrite(s, o, cross)
 		rewrites[s.Key] = rw
 		oldDir, newDir, err := projectDirs(s, rw, o.Log)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, ap := range s.Files {
 			if seen[ap] {
@@ -560,20 +568,20 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 			}
 			seen[ap] = true
 			if err := archive.SafeRel(ap); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			parts := strings.SplitN(ap, "/", 3)
 			if len(parts) != 3 {
-				return nil, nil, fmt.Errorf("bad archive path %q", ap)
+				return nil, nil, nil, fmt.Errorf("bad archive path %q", ap)
 			}
 			key := parts[0] + "/" + parts[1]
 			i, ok := idx[key]
 			if !ok {
 				p, r, err := rootFor(parts[0], parts[1])
 				if err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
-				rp := RootPlan{Profile: parts[0], RootID: parts[1], Root: r, Kinds: map[string]string{}, Dest: map[string]string{}, Rewrite: map[string]pathmap.Rewrite{}}
+				rp := RootPlan{Profile: parts[0], RootID: parts[1], Root: r, Kinds: map[string]string{}, Dest: map[string]string{}, Rewrite: map[string]pathmap.Rewrite{}, ProjectIDs: map[string]string{}}
 				if rp.Dir = profile.Resolve(p, r, o.Overrides); rp.Dir == "" {
 					recorded := ""
 					for _, pe := range entries {
@@ -584,7 +592,7 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 						}
 					}
 					if rp.Dir, err = fallbackDir(recorded, cross); err != nil {
-						return nil, nil, fmt.Errorf("%s: %w", parts[0], err)
+						return nil, nil, nil, fmt.Errorf("%s: %w", parts[0], err)
 					}
 					rp.Creating = true
 				}
@@ -593,6 +601,7 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 					if sqlitesnap.IsSQLite(sdb) {
 						if rows, rerr := sqlitesnap.ReadRows(sdb, "conversation_summaries", "conversation_id"); rerr == nil {
 							liveSummaryRows[rp.Dir] = rows
+							liveProjectIDs[rp.Dir] = workspaceProjectIDs(rows, chosenIDs)
 						}
 					}
 				}
@@ -610,6 +619,16 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 			if rw != nil {
 				plans[i].Rewrite[rel] = rw
 			}
+			pid := projectIDs[s.Key]
+			if pid == "" && rw != nil && strings.HasPrefix(parts[0], "antigravity") && parts[1] == "data" {
+				pid = targetWorkspaceProjectID(s, rw, liveProjectIDs[plans[i].Dir])
+				if pid != "" {
+					projectIDs[s.Key] = pid
+				}
+			}
+			if pid != "" {
+				plans[i].ProjectIDs[rel] = pid
+			}
 			if parts[0] == "claude-code" && oldDir != newDir && strings.HasPrefix(rel, "projects/"+oldDir+"/") {
 				plans[i].Dest[rel] = "projects/" + newDir + "/" + strings.TrimPrefix(rel, "projects/"+oldDir+"/")
 			} else if parts[0] == "claude-desktop" && cross {
@@ -624,6 +643,10 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 					liveRow = rows[s.ID]
 				}
 				dec := decideFile(o.Policy, o.ConflictChoices, s.Key, rel, live, archivedFiles[ap], liveRow, s.SummaryRow)
+				if dec.action == "identical" && (rw != nil || pid != "") && rewritesFileContent(parts[0], rel) {
+					dec.action = "replace"
+					dec.reason = "rewrite paths for target folder"
+				}
 				if dec.conflict != nil {
 					plans[i].Conflicts = append(plans[i].Conflicts, *dec.conflict)
 				}
@@ -641,9 +664,9 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 		}
 	}
 	if len(plans) == 0 {
-		return nil, nil, errors.New("selected sessions contain no files")
+		return nil, nil, nil, errors.New("selected sessions contain no files")
 	}
-	return plans, rewrites, nil
+	return plans, rewrites, projectIDs, nil
 }
 
 // projectDirs returns a Claude Code session's archived project folder and the folder Claude
@@ -669,7 +692,13 @@ func projectDirs(s archive.SessionEntry, rw pathmap.Rewrite, log io.Writer) (str
 	return old, pathmap.ProjectDir(mapped), nil
 }
 
-func rewritePaths(rp RootPlan, rel, staged string, rw pathmap.Rewrite, log io.Writer) error {
+func rewritesFileContent(prof, rel string) bool {
+	return (prof == "claude-code" && strings.HasSuffix(rel, ".jsonl")) ||
+		(prof == "claude-desktop" && strings.HasSuffix(rel, ".json")) ||
+		(strings.HasPrefix(prof, "antigravity") && strings.HasPrefix(rel, "conversations/") && strings.HasSuffix(rel, ".db"))
+}
+
+func rewritePaths(rp RootPlan, rel, staged string, rw pathmap.Rewrite, projectID string, log io.Writer) error {
 	var out []byte
 	var unmapped []string
 	switch {
@@ -690,9 +719,23 @@ func rewritePaths(rp RootPlan, rel, staged string, rw pathmap.Rewrite, log io.Wr
 		}
 	case strings.HasPrefix(rp.Profile, "antigravity") && strings.HasPrefix(rel, "conversations/") && strings.HasSuffix(rel, ".db"):
 		err := sqlitesnap.RewriteBlobs(staged, "trajectory_metadata_blob", "data", func(b []byte) ([]byte, bool) {
-			rewritten, um, changed := pathmap.Protobuf(b, hostOS, rw)
-			unmapped = append(unmapped, um...)
-			return rewritten, changed
+			cur := b
+			changed := false
+			if rw != nil {
+				rewritten, um, ch := pathmap.Protobuf(cur, hostOS, rw)
+				unmapped = append(unmapped, um...)
+				if ch {
+					cur = rewritten
+					changed = true
+				}
+			}
+			if projectID != "" {
+				if rewritten, ch := pathmap.ProtobufSetField(cur, []uint64{18}, projectID); ch {
+					cur = rewritten
+					changed = true
+				}
+			}
+			return cur, changed
 		})
 		if len(unmapped) > 0 {
 			fmt.Fprintf(log, "WARN %s: %d paths have no mapping, left as-is (e.g. %s)\n", rel, len(unmapped), unmapped[0])
@@ -730,7 +773,99 @@ func shouldReplace(livePath string, archived archive.FileEntry) (bool, string) {
 // conversation_summaries.db in one transaction per DB, after snapshotting that DB into the
 // quarantine folder. Sessions whose conversation file was kept (newer live copy) keep their
 // live row too. Returns rows written, snapshots taken (for multi-DB rollback), and any error.
-func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites map[string]pathmap.Rewrite, ts string, quarantines map[string]bool, log io.Writer) (int, []DBSnapshot, error) {
+func workspaceProjectIDs(rows map[string]sqlitesnap.Row, excludeIDs map[string]bool) map[string]string {
+	counts := map[string]map[string]int{}
+	add := func(onlyNonExcluded bool) {
+		for id, row := range rows {
+			if onlyNonExcluded && excludeIDs[id] {
+				continue
+			}
+			v, ok := row["raw_summary"]
+			if !ok || v.T != "b" || v.V == "" {
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(v.V)
+			if err != nil {
+				continue
+			}
+			pid := pathmap.ProtobufGetString(raw, []uint64{17, 18})
+			if pid == "" {
+				continue
+			}
+			var uris []string
+			if json.Unmarshal([]byte(row["workspace_uris"].V), &uris) != nil {
+				continue
+			}
+			for _, u := range uris {
+				nu := normHostURI(u)
+				if nu == "" {
+					continue
+				}
+				if counts[nu] == nil {
+					counts[nu] = map[string]int{}
+				}
+				counts[nu][pid]++
+			}
+		}
+	}
+	add(true)
+	if len(counts) == 0 {
+		add(false)
+	}
+	out := map[string]string{}
+	for u, c := range counts {
+		best, bestN := "", 0
+		for pid, n := range c {
+			if n > bestN || (n == bestN && pid < best) {
+				best, bestN = pid, n
+			}
+		}
+		if best != "" {
+			out[u] = best
+		}
+	}
+	return out
+}
+
+func targetWorkspaceProjectID(s archive.SessionEntry, rw pathmap.Rewrite, byURI map[string]string) string {
+	if len(byURI) == 0 || rw == nil {
+		return ""
+	}
+	if v, ok := s.SummaryRow["workspace_uris"]; ok {
+		var uris []string
+		if json.Unmarshal([]byte(v.V), &uris) == nil {
+			for _, u := range uris {
+				if m, ok := pathmap.URI(u, hostOS, rw); ok {
+					if pid := byURI[normHostURI(m)]; pid != "" {
+						return pid
+					}
+				}
+			}
+		}
+	}
+	if s.ProjectPath != "" {
+		if mapped, ok := rw(s.ProjectPath); ok {
+			rawURI := "file://" + filepath.ToSlash(mapped)
+			if strings.Contains(mapped, ":") && !strings.HasPrefix(mapped, "/") {
+				rawURI = "file:///" + filepath.ToSlash(mapped)
+			}
+			if m, ok := pathmap.URI(rawURI, hostOS, pathmap.Map{}.For(hostOS)); ok {
+				return byURI[normHostURI(m)]
+			}
+		}
+	}
+	return ""
+}
+
+func normHostURI(u string) string {
+	u = strings.TrimRight(u, "/")
+	if m, ok := pathmap.URI(u, hostOS, pathmap.Map{}.For(hostOS)); ok {
+		return strings.TrimRight(m, "/")
+	}
+	return u
+}
+
+func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites map[string]pathmap.Rewrite, projectIDs map[string]string, ts string, quarantines map[string]bool, log io.Writer) (int, []DBSnapshot, error) {
 	dirs := map[string]string{}
 	kept := map[string]bool{}
 	for _, rp := range plans {
@@ -742,7 +877,10 @@ func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites m
 		}
 	}
 	rows := map[string][]sqlitesnap.Row{} // db path -> rows
+	rwByDir := map[string]map[string]pathmap.Rewrite{}
+	pidByDir := map[string]map[string]string{}
 	var order []string
+	var dirOrder []string
 	for _, s := range chosen {
 		dir, ok := dirs[s.Profile]
 		if !ok || len(s.SummaryRow) == 0 {
@@ -757,12 +895,26 @@ func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites m
 		if keptConv {
 			continue
 		}
+		rw, pid := rewrites[s.Key], projectIDs[s.Key]
+		if rw != nil || pid != "" {
+			if rwByDir[dir] == nil {
+				rwByDir[dir] = map[string]pathmap.Rewrite{}
+				pidByDir[dir] = map[string]string{}
+				dirOrder = append(dirOrder, dir)
+			}
+			if rw != nil {
+				rwByDir[dir][s.ID] = rw
+			}
+			if pid != "" {
+				pidByDir[dir][s.ID] = pid
+			}
+		}
 		db := filepath.Join(dir, "conversation_summaries.db")
 		if !sqlitesnap.IsSQLite(db) {
 			continue // app has never created its index here; it will discover the files itself
 		}
 		row := s.SummaryRow
-		if rw := rewrites[s.Key]; rw != nil {
+		if rw != nil || pid != "" {
 			cloned := false
 			cloneRow := func() {
 				if !cloned {
@@ -770,26 +922,42 @@ func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites m
 					cloned = true
 				}
 			}
-			if v, ok := row["workspace_uris"]; ok {
-				var uris []string
-				if json.Unmarshal([]byte(v.V), &uris) == nil {
-					for i, u := range uris {
-						if m, ok := pathmap.URI(u, hostOS, rw); ok {
-							uris[i] = m
-						} else {
-							fmt.Fprintf(log, "WARN %q: workspace %s has no mapping, left as-is\n", s.Title, u)
+			if rw != nil {
+				if v, ok := row["workspace_uris"]; ok {
+					var uris []string
+					if json.Unmarshal([]byte(v.V), &uris) == nil {
+						for i, u := range uris {
+							if m, ok := pathmap.URI(u, hostOS, rw); ok {
+								uris[i] = m
+							} else {
+								fmt.Fprintf(log, "WARN %q: workspace %s has no mapping, left as-is\n", s.Title, u)
+							}
 						}
+						b, _ := json.Marshal(uris)
+						cloneRow()
+						row["workspace_uris"] = sqlitesnap.Value{T: "s", V: string(b)}
 					}
-					b, _ := json.Marshal(uris)
-					cloneRow()
-					row["workspace_uris"] = sqlitesnap.Value{T: "s", V: string(b)}
 				}
 			}
 			if v, ok := row["raw_summary"]; ok && v.T == "b" && v.V != "" {
 				if raw, err := base64.StdEncoding.DecodeString(v.V); err == nil {
-					if out, _, changed := pathmap.Protobuf(raw, hostOS, rw); changed {
+					cur := raw
+					changed := false
+					if rw != nil {
+						if out, _, ch := pathmap.Protobuf(cur, hostOS, rw); ch {
+							cur = out
+							changed = true
+						}
+					}
+					if pid != "" {
+						if out, ch := pathmap.ProtobufSetField(cur, []uint64{17, 18}, pid); ch {
+							cur = out
+							changed = true
+						}
+					}
+					if changed {
 						cloneRow()
-						row["raw_summary"] = sqlitesnap.Value{T: "b", V: base64.StdEncoding.EncodeToString(out)}
+						row["raw_summary"] = sqlitesnap.Value{T: "b", V: base64.StdEncoding.EncodeToString(cur)}
 					}
 				}
 			}
@@ -816,6 +984,58 @@ func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites m
 			return n, snaps, err
 		}
 		n += len(rows[db])
+	}
+	for _, dir := range dirOrder {
+		rwMap := rwByDir[dir]
+		pidMap := pidByDir[dir]
+		for _, name := range []string{"agyhub_summaries_proto.pb", "jetbox_summaries_proto.pb"} {
+			cachePath := filepath.Join(dir, name)
+			raw, err := os.ReadFile(cachePath)
+			if err != nil {
+				continue
+			}
+			out, changed := pathmap.ProtobufMapEntries(raw, hostOS, rwMap, pidMap)
+			if !changed {
+				continue
+			}
+			q := filepath.Join(filepath.Dir(dir), QuarantinePrefix+ts, filepath.Base(dir)+"-index")
+			if err := os.MkdirAll(q, 0o700); err != nil {
+				return n, snaps, err
+			}
+			snapPath := filepath.Join(q, name+".before-restore")
+			if err := os.WriteFile(snapPath, raw, 0o600); err != nil {
+				return n, snaps, err
+			}
+			quarantines[q] = true
+			snaps = append(snaps, DBSnapshot{LivePath: cachePath, SnapshotPath: snapPath})
+			perm := os.FileMode(0o600)
+			if st, err := os.Stat(cachePath); err == nil {
+				perm = st.Mode().Perm()
+			}
+			tf, err := os.CreateTemp(dir, "."+name+".*.tmp")
+			if err != nil {
+				return n, snaps, err
+			}
+			tmp := tf.Name()
+			if _, err := tf.Write(out); err != nil {
+				_ = tf.Close()
+				_ = os.Remove(tmp)
+				return n, snaps, err
+			}
+			if err := tf.Chmod(perm); err != nil {
+				_ = tf.Close()
+				_ = os.Remove(tmp)
+				return n, snaps, err
+			}
+			if err := tf.Close(); err != nil {
+				_ = os.Remove(tmp)
+				return n, snaps, err
+			}
+			if err := os.Rename(tmp, cachePath); err != nil {
+				_ = os.Remove(tmp)
+				return n, snaps, err
+			}
+		}
 	}
 	return n, snaps, nil
 }

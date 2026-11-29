@@ -201,6 +201,9 @@ func (c *Client) List(ctx context.Context, cacheDir string) ([]RemoteArchive, er
 			continue
 		}
 		name := e.Name()
+		if err := validateRemoteName(name); err != nil {
+			continue
+		}
 		isEnc := strings.HasSuffix(name, archive.Ext+EncryptedExt)
 		isPlain := strings.HasSuffix(name, archive.Ext)
 		if !isPlain && !isEnc {
@@ -385,6 +388,9 @@ func uploadOne(fc *sftp.Client, localPath, remotePath, label string, prog progre
 // Download fetches remoteName into cacheDir, decrypts if needed, verifies SHA-256 checksums,
 // and returns the verified local .tar.zst path.
 func (c *Client) Download(ctx context.Context, remoteName, cacheDir string, prog progress.Func) (string, error) {
+	if err := validateRemoteName(remoteName); err != nil {
+		return "", err
+	}
 	if cacheDir == "" {
 		cacheDir = os.TempDir()
 	}
@@ -478,6 +484,9 @@ func (c *Client) Download(ctx context.Context, remoteName, cacheDir string, prog
 
 // Delete removes remoteName and its sidecar from RemoteDir.
 func (c *Client) Delete(ctx context.Context, remoteName string) error {
+	if err := validateRemoteName(remoteName); err != nil {
+		return err
+	}
 	sc, fc, _, err := c.dial(ctx)
 	if err != nil {
 		return err
@@ -548,6 +557,13 @@ func verifyOrRecordHostKey(knownHostsPath, host string, key ssh.PublicKey) error
 	defer out.Close()
 	_, err = fmt.Fprintf(out, "%s %s\n", entryKey, fp)
 	return err
+}
+
+func validateRemoteName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") || path.Base(name) != name || filepath.Base(name) != name {
+		return fmt.Errorf("invalid remote file name %q", name)
+	}
+	return nil
 }
 
 func expandHome(p string) string {

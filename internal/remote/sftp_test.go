@@ -168,3 +168,26 @@ func TestSFTPUploadListDownloadAndDelete(t *testing.T) {
 	}
 	_ = io.EOF
 }
+
+func TestValidateRemoteNameRejectsTraversal(t *testing.T) {
+	c, err := NewClient(config.RemoteConfig{
+		Host:      "127.0.0.1",
+		Port:      22,
+		User:      "david",
+		RemoteDir: "/backups/sessionbridge",
+	}, config.Secrets{RemotePassword: "pw"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badNames := []string{"", ".", "..", "../evil.tar.zst", "sub/file.tar.zst", `sub\file.tar.zst`, "bad\x00.tar.zst"}
+	ctx := context.Background()
+	cacheDir := t.TempDir()
+	for _, name := range badNames {
+		if _, err := c.Download(ctx, name, cacheDir, nil); err == nil {
+			t.Errorf("Download accepted invalid remote name %q", name)
+		}
+		if err := c.Delete(ctx, name); err == nil {
+			t.Errorf("Delete accepted invalid remote name %q", name)
+		}
+	}
+}
