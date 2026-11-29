@@ -22,11 +22,15 @@ import (
 
 	"sessionbridge/internal/archive"
 	"sessionbridge/internal/config"
+	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/progress"
 )
 
 // EncryptedExt is appended to encrypted remote archives.
 const EncryptedExt = ".enc"
+
+// SharedPathMapName is the remote filename storing merged Windows<->Linux path mappings.
+const SharedPathMapName = "shared-pathmap.json"
 
 // TestResult describes the outcome of TestConnection.
 type TestResult struct {
@@ -557,6 +561,83 @@ func verifyOrRecordHostKey(knownHostsPath, host string, key ssh.PublicKey) error
 	defer out.Close()
 	_, err = fmt.Fprintf(out, "%s %s\n", entryKey, fp)
 	return err
+}
+
+// ReadPathMap fetches the shared Windows<->Linux PathMap from RemoteDir, returning nil, nil if absent.
+func (c *Client) ReadPathMap(ctx context.Context) (pathmap.Map, error) {
+	sc, fc, _, err := c.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer sc.Close()
+	defer fc.Close()
+
+	remotePath := path.Join(c.cfg.RemoteDir, SharedPathMapName)
+	rf, err := fc.Open(remotePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("open remote %s: %w", SharedPathMapName, err)
+	}
+	defer rf.Close()
+
+	b, err := io.ReadAll(io.LimitReader(rf, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read remote %s: %w", SharedPathMapName, err)
+	}
+	if strings.TrimSpace(string(b)) == "" {
+		return nil, nil
+	}
+	var m pathmap.Map
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("parse remote %s: %w", SharedPathMapName, err)
+	}
+	return m, nil
+}
+
+// WritePathMap writes the shared Windows<->Linux PathMap atomically to RemoteDir.
+func (c *Client) WritePathMap(ctx context.Context, m pathmap.Map) error {
+	if m == nil {
+		m = pathmap.Map{}
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+
+	sc, fc, _, err := c.dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+	defer fc.Close()
+
+	if err := fc.MkdirAll(c.cfg.RemoteDir); err != nil {
+		return fmt.Errorf("create remote dir: %w", err)
+	}
+	remotePath := path.Join(c.cfg.RemoteDir, SharedPathMapName)
+	partial := remotePath + ".partial"
+	f, err := fc.Create(partial)
+	if err != nil {
+		return fmt.Errorf("create remote %s: %w", SharedPathMapName, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = fc.Remove(partial)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = fc.Remove(partial)
+		return err
+	}
+	_ = fc.Remove(remotePath)
+	if err := fc.Rename(partial, remotePath); err != nil {
+		_ = fc.Remove(partial)
+		return fmt.Errorf("finalize remote %s: %w", SharedPathMapName, err)
+	}
+	return nil
 }
 
 func validateRemoteName(name string) error {

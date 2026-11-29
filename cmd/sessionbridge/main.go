@@ -41,6 +41,9 @@ usage:
   sessionbridge history  [--limit 30]               show past backup/restore/verify/rollback operations
   sessionbridge doctor                              check OS, app folders, running processes, and HostTier VPC
   sessionbridge run      PRESET                     run a named backup preset from config.json
+  sessionbridge sync     [--yes] [--push-only] [--pull-only] [--json]  pull newer & push local sessions with HostTier VPC
+  sessionbridge pathmap  sync                       merge Windows <-> Linux pathmap entries with HostTier VPC
+  sessionbridge autosync status | install [--every 30m] | uninstall   manage automatic background VPC uploads
   sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME
   sessionbridge install-desktop                     create an Omarchy .desktop launcher or Windows Start Menu shortcut
 
@@ -147,6 +150,9 @@ func run(args []string) error {
 	verify := fs.Bool("verify", false, "backup: verify SHA-256 checksums immediately after packing")
 	olderThan := fs.Duration("older-than", 7*24*time.Hour, "clean: remove leftovers older than duration")
 	limit := fs.Int("limit", 30, "history: max entries to show")
+	pushOnly := fs.Bool("push-only", false, "sync: only upload local newer/missing sessions")
+	pullOnly := fs.Bool("pull-only", false, "sync: only pull remote newer/missing sessions")
+	every := fs.Duration("every", 30*time.Minute, "autosync install: interval between background uploads")
 
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -379,6 +385,12 @@ func run(args []string) error {
 		return nil
 	case "remote":
 		return runRemote(svc, pos)
+	case "sync":
+		return runSync(svc, *yes, *pushOnly, *pullOnly, *asJSON)
+	case "pathmap":
+		return runPathMap(svc, pos)
+	case "autosync":
+		return runAutoSync(svc, pos, *every)
 	case "install-desktop":
 		p, err := gui.InstallDesktop("")
 		if err != nil {
@@ -469,6 +481,118 @@ func runRemote(svc *app.Service, pos []string) error {
 		return nil
 	default:
 		return fmt.Errorf("unknown remote subcommand %q", pos[0])
+	}
+}
+
+func runSync(svc *app.Service, apply, pushOnly, pullOnly, asJSON bool) error {
+	if pushOnly && pullOnly {
+		return errors.New("cannot set both --push-only and --pull-only")
+	}
+	pull, push := !pushOnly, !pullOnly
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+
+	res, err := svc.RunSync(ctx, app.SyncRequest{
+		Pull:   pull,
+		Push:   push,
+		DryRun: !apply,
+	}, cliProgress())
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	if !apply {
+		st := res.StatusBefore
+		fmt.Printf("Sync dry run (%s -> %s):\n", st.RemoteHost, st.RemoteDir)
+		fmt.Printf("  Remote newer / missing locally: %d\n", len(st.RemoteNewer))
+		for _, d := range st.RemoteNewer {
+			tag := d.TargetPath
+			if d.NeedsMap {
+				tag = "NEEDS PATHMAP"
+			} else if tag == "" {
+				tag = "same path"
+			}
+			fmt.Printf("    pull  %-22s %-32s (%s -> %s)\n", d.Key, d.Title, d.Reason, tag)
+		}
+		fmt.Printf("  Local newer / missing remotely: %d\n", len(st.LocalNewer))
+		for _, d := range st.LocalNewer {
+			fmt.Printf("    push  %-22s %-32s (%s)\n", d.Key, d.Title, d.Reason)
+		}
+		if len(st.RunningApps) > 0 {
+			fmt.Printf("\n  Warning: running apps must be closed to pull: %s\n", strings.Join(st.RunningApps, ", "))
+		}
+		if st.InSync {
+			fmt.Println("\nAlready in sync with HostTier VPC.")
+		} else {
+			fmt.Println("\nRe-run with `sessionbridge sync --yes` to apply.")
+		}
+		return nil
+	}
+	fmt.Printf("sync complete in %.1fs: pulled %d sessions (+%d added, %d updated)",
+		float64(res.ElapsedMs)/1000, res.PulledSessions, res.PulledAdded, res.PulledUpdated)
+	if res.Pushed {
+		fmt.Printf(", pushed %d sessions to %s", res.PushedSessions, res.PushedArchive)
+	}
+	fmt.Println()
+	for _, w := range res.Warnings {
+		fmt.Println("  WARN:", w)
+	}
+	return nil
+}
+
+func runPathMap(svc *app.Service, pos []string) error {
+	if len(pos) != 1 || pos[0] != "sync" {
+		return errors.New("usage: sessionbridge pathmap sync")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := svc.SyncPathMap(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("shared PathMap synchronized: %d pairs total (+%d added locally, +%d uploaded to VPC)\n",
+		len(res.Pairs), res.AddedLocal, res.AddedRemote)
+	return nil
+}
+
+func runAutoSync(svc *app.Service, pos []string, every time.Duration) error {
+	sub := "status"
+	if len(pos) > 0 {
+		sub = pos[0]
+	}
+	switch sub {
+	case "status":
+		st := svc.AutoSyncStatus()
+		fmt.Printf("Auto-Sync (%s): supported=%v installed=%v active=%v interval=%dm",
+			st.Platform, st.Supported, st.Installed, st.Active, st.IntervalMinutes)
+		if st.Detail != "" {
+			fmt.Printf(" (%s)", st.Detail)
+		}
+		fmt.Println()
+		if st.UnitPath != "" {
+			fmt.Printf("  Unit: %s\n", st.UnitPath)
+		}
+		return nil
+	case "install":
+		mins := int(every / time.Minute)
+		st, err := svc.InstallAutoSync(mins, "")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("installed background auto-push every %d minutes (%s)\n", st.IntervalMinutes, st.UnitPath)
+		return nil
+	case "uninstall":
+		if err := svc.UninstallAutoSync(); err != nil {
+			return err
+		}
+		fmt.Println("removed background auto-push scheduler")
+		return nil
+	default:
+		return fmt.Errorf("unknown autosync subcommand %q (expected status|install|uninstall)", sub)
 	}
 }
 

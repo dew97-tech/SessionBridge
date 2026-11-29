@@ -1,0 +1,407 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"sessionbridge/internal/archive"
+	"sessionbridge/internal/catalog"
+	"sessionbridge/internal/config"
+	"sessionbridge/internal/pathmap"
+	"sessionbridge/internal/profile"
+	"sessionbridge/internal/progress"
+	"sessionbridge/internal/restore"
+)
+
+const syncTimeSkew = 2 * time.Second
+
+// SyncPathMapResult reports the outcome of merging local PathMap entries with HostTier VPC.
+type SyncPathMapResult struct {
+	Pairs       pathmap.Map `json:"pairs"`
+	AddedLocal  int         `json:"added_local"`
+	AddedRemote int         `json:"added_remote"`
+}
+
+// SyncSessionDiff describes one session that differs between the local machine and HostTier VPC.
+type SyncSessionDiff struct {
+	Key           string    `json:"key"`
+	Profile       string    `json:"profile"`
+	Title         string    `json:"title"`
+	Project       string    `json:"project"`
+	ProjectPath   string    `json:"project_path,omitempty"`
+	Reason        string    `json:"reason"` // missing_locally, newer_remotely, missing_remotely, newer_locally
+	ArchiveName   string    `json:"archive_name,omitempty"`
+	SourceOS      string    `json:"source_os,omitempty"`
+	SourceHost    string    `json:"source_host,omitempty"`
+	RemoteUpdated time.Time `json:"remote_updated,omitempty"`
+	LocalUpdated  time.Time `json:"local_updated,omitempty"`
+	Size          int64     `json:"size"`
+	TargetPath    string    `json:"target_path,omitempty"`
+	NeedsMap      bool      `json:"needs_map,omitempty"`
+}
+
+// SyncStatus summarizes how local conversations compare against archives stored on HostTier VPC.
+type SyncStatus struct {
+	Configured     bool              `json:"configured"`
+	RemoteHost     string            `json:"remote_host,omitempty"`
+	RemoteDir      string            `json:"remote_dir,omitempty"`
+	CheckedAt      time.Time         `json:"checked_at"`
+	RemoteArchives int               `json:"remote_archives"`
+	InSync         bool              `json:"in_sync"`
+	RemoteNewer    []SyncSessionDiff `json:"remote_newer,omitempty"`
+	LocalNewer     []SyncSessionDiff `json:"local_newer,omitempty"`
+	RunningApps    []string          `json:"running_apps,omitempty"`
+	PathMapPairs   int               `json:"pathmap_pairs"`
+	Error          string            `json:"error,omitempty"`
+}
+
+// SyncRequest configures a one-action Pull -> Merge -> Push sync run.
+type SyncRequest struct {
+	Pull    bool              `json:"pull"`
+	Push    bool              `json:"push"`
+	Targets map[string]string `json:"targets,omitempty"`
+	DryRun  bool              `json:"dry_run,omitempty"`
+}
+
+// SyncResult summarizes a completed or dry-run sync operation.
+type SyncResult struct {
+	DryRun          bool               `json:"dry_run"`
+	PathMap         *SyncPathMapResult `json:"pathmap,omitempty"`
+	PulledSessions  int                `json:"pulled_sessions"`
+	PulledAdded     int                `json:"pulled_added"`
+	PulledUpdated   int                `json:"pulled_updated"`
+	Pushed          bool               `json:"pushed"`
+	PushedArchive   string             `json:"pushed_archive,omitempty"`
+	PushedSessions  int                `json:"pushed_sessions"`
+	SkippedUnmapped []string           `json:"skipped_unmapped,omitempty"`
+	Warnings        []string           `json:"warnings,omitempty"`
+	StatusBefore    *SyncStatus        `json:"status_before,omitempty"`
+	ElapsedMs       int64              `json:"elapsed_ms"`
+}
+
+func normWinPath(p string) string {
+	return strings.ToLower(strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(p), "/", `\`), `\`))
+}
+
+func normLinPath(p string) string {
+	return strings.TrimRight(filepath.ToSlash(strings.TrimSpace(p)), "/")
+}
+
+// MergePathMaps unions local and remote path mappings, giving local pairs precedence on collision.
+func MergePathMaps(local, rem pathmap.Map) (merged pathmap.Map, addedFromRemote int) {
+	seenWin := map[string]bool{}
+	seenLin := map[string]bool{}
+	for _, p := range local {
+		w := strings.TrimSpace(p.Windows)
+		l := strings.TrimSpace(p.Linux)
+		if w == "" || l == "" {
+			continue
+		}
+		nw, nl := normWinPath(w), normLinPath(l)
+		if seenWin[nw] || seenLin[nl] {
+			continue
+		}
+		seenWin[nw] = true
+		seenLin[nl] = true
+		merged = append(merged, pathmap.Pair{Windows: w, Linux: l})
+	}
+	for _, p := range rem {
+		w := strings.TrimSpace(p.Windows)
+		l := strings.TrimSpace(p.Linux)
+		if w == "" || l == "" {
+			continue
+		}
+		nw, nl := normWinPath(w), normLinPath(l)
+		if seenWin[nw] || seenLin[nl] {
+			continue
+		}
+		seenWin[nw] = true
+		seenLin[nl] = true
+		merged = append(merged, pathmap.Pair{Windows: w, Linux: l})
+		addedFromRemote++
+	}
+	return merged, addedFromRemote
+}
+
+// SyncPathMap merges shared-pathmap.json on HostTier VPC with local config.json PathMap.
+func (s *Service) SyncPathMap(ctx context.Context) (*SyncPathMapResult, error) {
+	c, err := s.remoteClient()
+	if err != nil {
+		return nil, err
+	}
+	rem, err := c.ReadPathMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cfg := s.Config()
+	merged, addedLocal := MergePathMaps(cfg.PathMap, rem)
+	if addedLocal > 0 {
+		cfg.PathMap = merged
+		if err := s.SaveConfig(cfg); err != nil {
+			return nil, err
+		}
+	}
+	_, addedRemote := MergePathMaps(rem, merged)
+	if addedRemote > 0 || (rem == nil && len(merged) > 0) {
+		if err := c.WritePathMap(ctx, merged); err != nil {
+			return nil, err
+		}
+	}
+	return &SyncPathMapResult{
+		Pairs:       merged,
+		AddedLocal:  addedLocal,
+		AddedRemote: addedRemote,
+	}, nil
+}
+
+type remoteLatest struct {
+	entry      archive.SessionEntry
+	archive    string
+	sourceOS   string
+	sourceHost string
+}
+
+// SyncStatus compares local sessions against the newest copies indexed in HostTier VPC archives.
+func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
+	cfg := s.Config()
+	st := &SyncStatus{
+		Configured:   cfg.Remote.Host != "" && cfg.Remote.Enabled,
+		RemoteHost:   cfg.Remote.Host,
+		RemoteDir:    cfg.Remote.RemoteDir,
+		CheckedAt:    time.Now().UTC(),
+		PathMapPairs: len(cfg.PathMap),
+	}
+	if cfg.Remote.Host == "" {
+		st.Configured = false
+		return st, nil
+	}
+	if !cfg.Remote.Enabled {
+		st.Configured = false
+		return st, nil
+	}
+
+	rems, err := s.RemoteList(ctx)
+	if err != nil {
+		st.Error = err.Error()
+		return st, err
+	}
+	st.RemoteArchives = len(rems)
+
+	latestRemote := map[string]remoteLatest{}
+	for _, ra := range rems {
+		if ra.Manifest == nil {
+			continue
+		}
+		for _, se := range ra.Manifest.Sessions {
+			prev, ok := latestRemote[se.Key]
+			if !ok || se.Updated.After(prev.entry.Updated) {
+				latestRemote[se.Key] = remoteLatest{
+					entry:      se,
+					archive:    ra.Name,
+					sourceOS:   ra.Manifest.OS,
+					sourceHost: ra.Manifest.Host,
+				}
+			}
+		}
+	}
+
+	locals, err := s.ScanSessions(nil)
+	if err != nil {
+		st.Error = err.Error()
+		return st, err
+	}
+	localByKey := make(map[string]catalog.Session, len(locals))
+	for _, l := range locals {
+		localByKey[l.Key] = l
+	}
+
+	pullProfs := map[string]bool{}
+	for key, rl := range latestRemote {
+		loc, ok := localByKey[key]
+		if !ok || rl.entry.Updated.After(loc.Updated.Add(syncTimeSkew)) {
+			reason := "missing_locally"
+			var locTime time.Time
+			if ok {
+				reason = "newer_remotely"
+				locTime = loc.Updated
+			}
+			target, okTarget := restore.DefaultTarget(rl.entry, rl.sourceOS, cfg.PathMap)
+			needsMap := rl.sourceOS != runtime.GOOS && rl.entry.ProjectPath != "" && !okTarget
+			diff := SyncSessionDiff{
+				Key:           key,
+				Profile:       rl.entry.Profile,
+				Title:         rl.entry.Title,
+				Project:       rl.entry.Project,
+				ProjectPath:   rl.entry.ProjectPath,
+				Reason:        reason,
+				ArchiveName:   rl.archive,
+				SourceOS:      rl.sourceOS,
+				SourceHost:    rl.sourceHost,
+				RemoteUpdated: rl.entry.Updated,
+				LocalUpdated:  locTime,
+				Size:          rl.entry.Size,
+				TargetPath:    target,
+				NeedsMap:      needsMap,
+			}
+			st.RemoteNewer = append(st.RemoteNewer, diff)
+			pullProfs[rl.entry.Profile] = true
+		}
+	}
+
+	for _, loc := range locals {
+		rl, ok := latestRemote[loc.Key]
+		if !ok || loc.Updated.After(rl.entry.Updated.Add(syncTimeSkew)) {
+			reason := "missing_remotely"
+			var remTime time.Time
+			if ok {
+				reason = "newer_locally"
+				remTime = rl.entry.Updated
+			}
+			st.LocalNewer = append(st.LocalNewer, SyncSessionDiff{
+				Key:           loc.Key,
+				Profile:       loc.Profile,
+				Title:         loc.Title,
+				Project:       loc.Project,
+				ProjectPath:   loc.ProjectPath,
+				Reason:        reason,
+				LocalUpdated:  loc.Updated,
+				RemoteUpdated: remTime,
+				Size:          loc.Size,
+			})
+		}
+	}
+
+	sort.Slice(st.RemoteNewer, func(i, j int) bool { return st.RemoteNewer[i].RemoteUpdated.After(st.RemoteNewer[j].RemoteUpdated) })
+	sort.Slice(st.LocalNewer, func(i, j int) bool { return st.LocalNewer[i].LocalUpdated.After(st.LocalNewer[j].LocalUpdated) })
+
+	if len(pullProfs) > 0 {
+		if procs, perr := s.listProcs(); perr == nil {
+			for pName := range pullProfs {
+				if p, ok := profile.Get(pName); ok && len(profile.BusyProcs(p, procs)) > 0 {
+					st.RunningApps = append(st.RunningApps, pName)
+				}
+			}
+			sort.Strings(st.RunningApps)
+		}
+	}
+	st.InSync = len(st.RemoteNewer) == 0 && len(st.LocalNewer) == 0
+	return st, nil
+}
+
+// RunSync executes Pull Newer -> Smart Merge Restore -> Push Local Snapshot in one action.
+func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Func) (*SyncResult, error) {
+	if !req.Pull && !req.Push {
+		req.Pull = true
+		req.Push = true
+	}
+	start := time.Now()
+	res := &SyncResult{DryRun: req.DryRun}
+
+	if !req.DryRun {
+		progress.Emit(prog, progress.Event{Stage: "Syncing", Label: "Merging shared PathMap"})
+		if pmRes, err := s.SyncPathMap(ctx); err == nil {
+			res.PathMap = pmRes
+		} else {
+			res.Warnings = append(res.Warnings, "PathMap sync skipped: "+err.Error())
+		}
+	}
+
+	progress.Emit(prog, progress.Event{Stage: "Checking", Label: "Comparing local and VPC sessions"})
+	st, err := s.SyncStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Configured && s.Config().Remote.Host == "" {
+		return nil, errors.New("HostTier VPC is not configured")
+	}
+	res.StatusBefore = st
+	if req.DryRun {
+		res.ElapsedMs = time.Since(start).Milliseconds()
+		return res, nil
+	}
+
+	// Pull newer or missing sessions grouped by source remote archive.
+	if req.Pull && len(st.RemoteNewer) > 0 {
+		byArch := map[string][]string{}
+		var archOrder []string
+		targetsByArch := map[string]map[string]string{}
+		for _, d := range st.RemoteNewer {
+			explicitTarget := ""
+			if req.Targets != nil {
+				explicitTarget = req.Targets[d.Key]
+			}
+			if d.NeedsMap && explicitTarget == "" {
+				res.SkippedUnmapped = append(res.SkippedUnmapped, d.Key)
+				res.Warnings = append(res.Warnings, fmt.Sprintf("skipped %q (%s): add a PathMap entry or restore interactively to pick its project folder", d.Title, d.Key))
+				continue
+			}
+			if _, ok := byArch[d.ArchiveName]; !ok {
+				archOrder = append(archOrder, d.ArchiveName)
+				targetsByArch[d.ArchiveName] = map[string]string{}
+			}
+			byArch[d.ArchiveName] = append(byArch[d.ArchiveName], d.Key)
+			if explicitTarget != "" {
+				targetsByArch[d.ArchiveName][d.Key] = explicitTarget
+			} else if d.TargetPath != "" {
+				targetsByArch[d.ArchiveName][d.Key] = d.TargetPath
+			}
+		}
+		for _, archName := range archOrder {
+			keys := byArch[archName]
+			localArch, derr := s.RemoteDownload(ctx, archName, prog)
+			if derr != nil {
+				return res, derr
+			}
+			rsum, rerr := s.ApplyRestore(RestoreRequest{
+				Archive:  localArch,
+				Sessions: keys,
+				Targets:  targetsByArch[archName],
+				Policy:   restore.PolicySmart,
+			}, prog)
+			if rerr != nil {
+				return res, rerr
+			}
+			res.PulledSessions += len(keys)
+			res.PulledAdded += rsum.Added
+			res.PulledUpdated += rsum.Updated
+			res.Warnings = append(res.Warnings, rsum.Warnings...)
+		}
+	}
+
+	// Push if any local session is missing or newer on this machine.
+	if req.Push && len(st.LocalNewer) > 0 {
+		verify := true
+		bsum, berr := s.RunBackup(ctx, BackupRequest{
+			Verify: &verify,
+			Upload: true,
+		}, prog)
+		if berr != nil {
+			return res, berr
+		}
+		res.Pushed = true
+		res.PushedArchive = bsum.RemoteUploaded
+		res.PushedSessions = bsum.SessionsCount
+	}
+
+	res.ElapsedMs = time.Since(start).Milliseconds()
+	s.appendHistory(config.HistoryEntry{
+		Kind:      "sync",
+		OS:        runtime.GOOS,
+		Remote:    res.PushedArchive,
+		Sessions:  res.PulledSessions + res.PushedSessions,
+		ElapsedMs: res.ElapsedMs,
+		Counts: config.HistoryCounts{
+			Added:    res.PulledAdded,
+			Updated:  res.PulledUpdated,
+			Warnings: len(res.Warnings),
+		},
+		Status: "ok",
+	})
+	return res, nil
+}

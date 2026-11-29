@@ -114,6 +114,9 @@ sessionbridge clean    [--older-than 7d] [--yes]            # prune old quaranti
 sessionbridge history  [--limit 30]                         # show operation history
 sessionbridge doctor                                        # check OS, roots, running processes, and HostTier VPC
 sessionbridge run      PRESET                               # run a named preset from config.json
+sessionbridge sync     [--yes] [--push-only] [--pull-only]  # pull newer VPC sessions & push local changes
+sessionbridge pathmap  sync                                 # merge Windows <-> Linux PathMap with HostTier VPC
+sessionbridge autosync status | install [--every 30m] | uninstall  # manage background auto-push timer
 sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME
 sessionbridge install-desktop                               # register desktop launcher entry
 ```

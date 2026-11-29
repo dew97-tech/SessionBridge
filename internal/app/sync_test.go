@@ -1,0 +1,226 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+
+	"sessionbridge/internal/config"
+	"sessionbridge/internal/pathmap"
+	"sessionbridge/internal/proc"
+)
+
+func startTestSFTP(t *testing.T, rootDir, wantUser, wantPass string) (string, int) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == wantUser && string(pass) == wantPass {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("bad auth")
+		},
+	}
+	srvCfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for ch := range chans {
+					if ch.ChannelType() != "session" {
+						_ = ch.Reject(ssh.UnknownChannelType, "only session")
+						continue
+					}
+					channel, requests, err := ch.Accept()
+					if err != nil {
+						continue
+					}
+					go func(in <-chan *ssh.Request) {
+						for req := range in {
+							ok := req.Type == "subsystem" && len(req.Payload) >= 4 && string(req.Payload[4:]) == "sftp"
+							if req.WantReply {
+								_ = req.Reply(ok, nil)
+							}
+							if ok {
+								srv, err := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(rootDir))
+								if err == nil {
+									_ = srv.Serve()
+									_ = srv.Close()
+								}
+								return
+							}
+						}
+					}(requests)
+				}
+			}(nc)
+		}
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	return host, port
+}
+
+func TestMergePathMapsPrecedenceAndDedup(t *testing.T) {
+	loc := pathmap.Map{
+		{Windows: `C:\Users\David\Proj`, Linux: "/home/david/proj"},
+	}
+	rem := pathmap.Map{
+		{Windows: `c:/users/david/proj/`, Linux: "/home/david/other"}, // collides on Windows
+		{Windows: `C:\Other`, Linux: "/home/david/proj/"},            // collides on Linux
+		{Windows: `D:\Work`, Linux: "/home/david/work"},              // distinct new pair
+	}
+	merged, added := MergePathMaps(loc, rem)
+	if added != 1 || len(merged) != 2 {
+		t.Fatalf("expected 1 added and 2 total, got added=%d merged=%+v", added, merged)
+	}
+	if merged[1].Linux != "/home/david/work" {
+		t.Fatalf("unexpected merged pair: %+v", merged[1])
+	}
+}
+
+func TestSyncPathMapAndPushPullSync(t *testing.T) {
+	remoteRoot := t.TempDir()
+	host, port := startTestSFTP(t, remoteRoot, "deploy", "pw")
+	remoteShared := filepath.ToSlash(filepath.Join(remoteRoot, "sync"))
+
+	// Machine A (has session A + PathMap A)
+	rootA := t.TempDir()
+	homeA, xdgA := filepath.Join(rootA, "home"), filepath.Join(rootA, "xdg")
+	t.Setenv("HOME", homeA)
+	t.Setenv("USERPROFILE", homeA)
+	t.Setenv("XDG_CONFIG_HOME", xdgA)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+
+	projDir := filepath.Join(homeA, "projA")
+	_ = os.MkdirAll(projDir, 0o755)
+	writeFile(t, filepath.Join(homeA, ".claude", "projects", "-tmp-projA", "sessA.jsonl"),
+		`{"type":"custom-title","customTitle":"Machine A Chat"}`+"\n"+
+			`{"type":"user","cwd":"`+filepath.ToSlash(projDir)+`","message":{"content":"hello"}}`+"\n")
+
+	svcA, err := New(filepath.Join(xdgA, "sessionbridge", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svcA.procsLister = func() ([]proc.Process, error) { return nil, nil }
+	cfgA := svcA.Config()
+	cfgA.Dest = filepath.Join(homeA, "backups")
+	cfgA.PathMap = pathmap.Map{{Windows: `C:\Work\A`, Linux: projDir}}
+	cfgA.Remote = config.RemoteConfig{
+		Enabled:   true,
+		Provider:  "HOSTTIER",
+		Protocol:  "sftp",
+		Host:      host,
+		Port:      port,
+		User:      "deploy",
+		Auth:      "password",
+		RemoteDir: remoteShared,
+	}
+	if err := svcA.SaveConfig(cfgA); err != nil {
+		t.Fatal(err)
+	}
+	pw := "pw"
+	if err := svcA.UpdateSecrets(&pw, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	stA, err := svcA.SyncStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stA.Configured || stA.InSync || len(stA.LocalNewer) != 1 || stA.LocalNewer[0].Reason != "missing_remotely" {
+		t.Fatalf("unexpected stA: %+v", stA)
+	}
+
+	// Machine A syncs -> uploads PathMap and session A.
+	resA, err := svcA.RunSync(ctx, SyncRequest{Pull: true, Push: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resA.Pushed || resA.PushedArchive == "" || resA.PathMap == nil || resA.PathMap.AddedRemote != 1 {
+		t.Fatalf("unexpected resA: %+v", resA)
+	}
+
+	// Second status check on Machine A shows InSync == true.
+	stA2, err := svcA.SyncStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stA2.InSync {
+		t.Fatalf("expected InSync=true after push, got remote=%d local=%d", len(stA2.RemoteNewer), len(stA2.LocalNewer))
+	}
+
+	// Machine B (empty local sessions & empty PathMap) pulls from Machine A archive.
+	rootB := t.TempDir()
+	homeB, xdgB := filepath.Join(rootB, "home"), filepath.Join(rootB, "xdg")
+	t.Setenv("HOME", homeB)
+	t.Setenv("USERPROFILE", homeB)
+	t.Setenv("XDG_CONFIG_HOME", xdgB)
+
+	_ = os.MkdirAll(filepath.Join(homeB, ".claude", "projects"), 0o755)
+	svcB, err := New(filepath.Join(xdgB, "sessionbridge", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svcB.procsLister = func() ([]proc.Process, error) { return nil, nil }
+	cfgB := svcB.Config()
+	cfgB.Dest = filepath.Join(homeB, "backups")
+	cfgB.Remote = cfgA.Remote
+	if err := svcB.SaveConfig(cfgB); err != nil {
+		t.Fatal(err)
+	}
+	if err := svcB.UpdateSecrets(&pw, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sync on Machine B should pull both PathMap and sessA!
+	resB, err := svcB.RunSync(ctx, SyncRequest{Pull: true, Push: false}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resB.PathMap == nil || resB.PathMap.AddedLocal != 1 {
+		t.Fatalf("expected PathMap merged into Machine B, got %+v", resB.PathMap)
+	}
+	if resB.PulledSessions != 1 || resB.PulledAdded < 1 {
+		t.Fatalf("expected Machine B to pull sessA, got %+v", resB)
+	}
+	// Make sure pulled session is now discoverable on Machine B.
+	ssB, err := svcB.ScanSessions(nil)
+	if err != nil || len(ssB) != 1 || ssB[0].Key != "claude-code:sessA" {
+		t.Fatalf("expected pulled sessA on Machine B, got %+v (err=%v)", ssB, err)
+	}
+	_ = time.Second
+}

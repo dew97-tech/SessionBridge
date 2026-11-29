@@ -231,6 +231,8 @@ async function bootstrap() {
   renderRemoteForm();
   renderSettings();
   await loadBackupSessions();
+  loadSyncStatus();
+  loadAutoSyncStatus();
   setInterval(pollProcesses, 2500);
 }
 
@@ -1710,12 +1712,13 @@ async function saveRemoteConfig() {
   const apw = document.getElementById('remArchPass').value;
   if (pw) body.remote_password = pw;
   if (apw) body.archive_passphrase = apw;
-  const res = await api('/api/config', { method: 'PUT', body });
+  const res = await api('/api/config', { method: 'POST', body });
   state.config = res.config;
   state.secrets = res.secrets;
   document.getElementById('remPassword').value = '';
   document.getElementById('remArchPass').value = '';
   renderRemoteForm();
+  loadSyncStatus();
 }
 
 document.getElementById('saveRemoteBtn').onclick = async () => {
@@ -1958,9 +1961,197 @@ document.getElementById('saveSettingsBtn').onclick = async () => {
     if (v) overrides[inp.dataset.key] = v;
   });
   cfg.overrides = overrides;
-  const res = await api('/api/config', { method: 'PUT', body: { config: cfg } });
+  const res = await api('/api/config', { method: 'POST', body: { config: cfg } });
   state.config = res.config;
   notify('Settings saved.', 'ok');
+};
+
+// ---- CROSS-DEVICE SYNC & AUTO-PUSH QoL
+
+let latestSyncStatus = null;
+
+async function loadSyncStatus(showToastOnDone = false) {
+  const bar = document.getElementById('syncStatusBar');
+  const titleEl = document.getElementById('syncStatusTitle');
+  const detEl = document.getElementById('syncStatusDetail');
+  const syncBtn = document.getElementById('syncNowBtn');
+  if (!bar) return;
+
+  const rem = state.config && state.config.remote;
+  if (!rem || !rem.host || !rem.enabled) {
+    bar.classList.add('hidden');
+    latestSyncStatus = null;
+    return;
+  }
+  bar.classList.remove('hidden', 'sync-has-updates', 'sync-warn');
+  titleEl.textContent = `HostTier VPC (${rem.host})`;
+  detEl.textContent = 'Checking remote archives…';
+
+  try {
+    const st = await api('/api/sync/status');
+    latestSyncStatus = st;
+    if (!st.configured) {
+      bar.classList.add('hidden');
+      return;
+    }
+    const pullN = (st.remote_newer || []).length;
+    const pushN = (st.local_newer || []).length;
+    if (st.in_sync) {
+      detEl.textContent = `In sync (${st.remote_archives} remote archive(s) · ${st.pathmap_pairs} PathMap pair(s))`;
+      syncBtn.className = 'btn btn-sm btn-secondary';
+      syncBtn.textContent = 'Sync Now';
+    } else {
+      const parts = [];
+      if (pullN > 0) parts.push(`${pullN} newer on VPC`);
+      if (pushN > 0) parts.push(`${pushN} local to push`);
+      detEl.textContent = parts.join(' · ');
+      bar.classList.add(pullN > 0 ? 'sync-has-updates' : 'sync-warn');
+      syncBtn.className = 'btn btn-sm btn-primary';
+      syncBtn.textContent = pullN > 0 && pushN > 0 ? `Sync (${pullN}↓ ${pushN}↑)` : pullN > 0 ? `Pull ${pullN} Update(s)` : `Push ${pushN} Local`;
+    }
+    if (showToastOnDone) notify('Sync status refreshed.', 'ok');
+  } catch (err) {
+    bar.classList.add('sync-warn');
+    detEl.textContent = err.message;
+  }
+}
+
+document.getElementById('checkSyncBtn').onclick = () => loadSyncStatus(true);
+
+document.getElementById('syncNowBtn').onclick = async () => {
+  if (!latestSyncStatus) await loadSyncStatus();
+  const st = latestSyncStatus;
+  if (!st || !st.configured) {
+    notify('Enable HostTier VPC sync first in HostTier VPC settings.', 'err');
+    return;
+  }
+  const pullList = st.remote_newer || [];
+  const pushList = st.local_newer || [];
+  const runningWarn = (st.running_apps && st.running_apps.length)
+    ? `<div class="warn-banner">${ICO.warn}<div><strong>Close running apps before pulling:</strong> ${esc(st.running_apps.map(appPretty).join(', '))}. Push-only remains safe while open.</div></div>`
+    : '';
+  const pullRows = pullList.length
+    ? `<ul class="dossier-list">${pullList.slice(0, 8).map(d => `<li><span><strong>${esc(d.title)}</strong> <span class="muted">(${esc(appPretty(d.profile))})</span></span><span class="muted">${esc(d.needs_map ? 'Needs PathMap' : d.reason.replace('_', ' '))}</span></li>`).join('')}${pullList.length > 8 ? `<li class="muted">+${pullList.length - 8} more</li>` : ''}</ul>`
+    : '<span class="muted">Local sessions match remote archives</span>';
+  const pushRows = pushList.length
+    ? `<ul class="dossier-list">${pushList.slice(0, 8).map(d => `<li><span><strong>${esc(d.title)}</strong> <span class="muted">(${esc(appPretty(d.profile))})</span></span><span class="muted">${esc(d.reason.replace('_', ' '))}</span></li>`).join('')}${pushList.length > 8 ? `<li class="muted">+${pushList.length - 8} more</li>` : ''}</ul>`
+    : '<span class="muted">No newer local sessions</span>';
+
+  showModal('Sync with HostTier VPC', `
+    ${runningWarn}
+    <table class="meta-table">
+      <tbody>
+        <tr><th>Pull from VPC (${pullList.length})</th><td>${pullRows}</td></tr>
+        <tr><th>Push to VPC (${pushList.length})</th><td>${pushRows}</td></tr>
+      </tbody>
+    </table>
+    <div class="options-row">
+      <label class="check-inline"><input type="checkbox" id="syncPullChk" checked> Pull newer remote sessions &amp; shared PathMap</label>
+      <label class="check-inline"><input type="checkbox" id="syncPushChk" checked> Upload verified backup snapshot if newer locally</label>
+    </div>
+  `, [
+    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+    { label: 'Run Sync', cls: 'btn-primary', onClick: () => {
+      const pull = document.getElementById('syncPullChk').checked;
+      const push = document.getElementById('syncPushChk').checked;
+      if (!pull && !push) {
+        notify('Select Pull, Push, or both.', 'err');
+        return;
+      }
+      runJobModal('Syncing with HostTier VPC', '/api/sync/run', { pull, push }, async res => {
+        await loadBackupSessions();
+        await loadSyncStatus();
+        const pmNote = res.pathmap ? `${res.pathmap.added_local} pulled / ${res.pathmap.added_remote} pushed` : 'unchanged';
+        const warnHtml = (res.warnings && res.warnings.length)
+          ? `<div class="warn-banner">${ICO.warn}<div>${res.warnings.map(esc).join('<br>')}</div></div>`
+          : '';
+        showModal('Sync Complete', `
+          ${warnHtml}
+          <div class="summary-strip">
+            <div class="stat-pair"><strong>${res.pulled_sessions}</strong><span class="muted">pulled</span></div>
+            <div class="stat-pair"><strong>${res.pulled_added + res.pulled_updated}</strong><span class="muted">files updated</span></div>
+            <div class="stat-pair"><strong>${res.pushed ? res.pushed_sessions : 0}</strong><span class="muted">pushed</span></div>
+          </div>
+          <p><strong>Shared PathMap:</strong> ${esc(pmNote)}</p>
+          ${res.pushed_archive ? `<p><strong>Uploaded:</strong> <code>${esc(res.pushed_archive)}</code></p>` : ''}
+          <p class="muted num">Completed in ${(res.elapsed_ms / 1000).toFixed(1)}s</p>
+        `, [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
+      });
+    } },
+  ]);
+};
+
+document.getElementById('syncPathMapBtn').onclick = async () => {
+  try {
+    const res = await api('/api/pathmap/sync', { method: 'POST', body: {} });
+    state.config.pathmap = res.pairs || [];
+    renderSettings();
+    loadSyncStatus();
+    notify(`PathMap synced: ${state.config.pathmap.length} pair(s) (+${res.added_local} local, +${res.added_remote} remote).`, 'ok');
+  } catch (err) {
+    notify(err.message, 'err');
+  }
+};
+
+async function loadAutoSyncStatus() {
+  const badge = document.getElementById('autoSyncBadge');
+  const det = document.getElementById('autoSyncDetail');
+  const sel = document.getElementById('autoSyncInterval');
+  const btn = document.getElementById('toggleAutoSyncBtn');
+  if (!badge) return;
+  try {
+    const st = await api('/api/autosync');
+    if (!st.supported) {
+      badge.className = 'tag';
+      badge.textContent = 'Unsupported OS';
+      det.textContent = st.detail || 'Scheduler not supported on this OS';
+      btn.disabled = true;
+      return;
+    }
+    if (st.interval_minutes) sel.value = String(st.interval_minutes);
+    if (st.installed && st.active) {
+      badge.className = 'tag tag-ok num';
+      badge.textContent = `Active · every ${st.interval_minutes}m`;
+      det.textContent = st.unit_path ? `Unit: ${st.unit_path}` : 'Scheduled background VPC upload enabled';
+      btn.className = 'btn btn-sm btn-secondary';
+      btn.textContent = 'Disable Auto-Push';
+      btn.dataset.installed = 'true';
+    } else if (st.installed) {
+      badge.className = 'tag tag-warn num';
+      badge.textContent = st.detail || 'Installed (inactive)';
+      det.textContent = st.unit_path || 'Background scheduler installed';
+      btn.className = 'btn btn-sm btn-primary';
+      btn.textContent = 'Re-enable Auto-Push';
+      btn.dataset.installed = 'false';
+    } else {
+      badge.className = 'tag';
+      badge.textContent = 'Disabled';
+      det.textContent = 'Automatically pushes verified backups to HostTier VPC on a schedule';
+      btn.className = 'btn btn-sm btn-secondary';
+      btn.textContent = 'Enable Auto-Push';
+      btn.dataset.installed = 'false';
+    }
+  } catch (err) {
+    badge.className = 'tag tag-err';
+    badge.textContent = 'Error';
+    det.textContent = err.message;
+  }
+}
+
+document.getElementById('toggleAutoSyncBtn').onclick = async () => {
+  const btn = document.getElementById('toggleAutoSyncBtn');
+  const currentlyActive = btn.dataset.installed === 'true';
+  const intervalMinutes = parseInt(document.getElementById('autoSyncInterval').value, 10) || 30;
+  try {
+    await api('/api/autosync', {
+      method: 'POST',
+      body: { enabled: !currentlyActive, interval_minutes: intervalMinutes },
+    });
+    await loadAutoSyncStatus();
+    notify(currentlyActive ? 'Background auto-push disabled.' : `Background auto-push enabled (every ${intervalMinutes}m).`, 'ok');
+  } catch (err) {
+    notify(err.message, 'err');
+  }
 };
 
 bootstrap().catch(err => {
