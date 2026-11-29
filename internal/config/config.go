@@ -400,6 +400,16 @@ func ReadHistory(path string, limit int) ([]HistoryEntry, error) {
 	return entries, nil
 }
 
+// ClearHistory truncates history.jsonl so the operation log is cleared without
+// touching backups, sessions, or rollback journals.
+func ClearHistory(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // Lock represents an acquired advisory lockfile.
 type Lock struct {
 	path string

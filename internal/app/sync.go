@@ -71,10 +71,11 @@ type SyncStatus struct {
 
 // SyncRequest configures a one-action Pull -> Merge -> Push sync run.
 type SyncRequest struct {
-	Pull    bool              `json:"pull"`
-	Push    bool              `json:"push"`
-	Targets map[string]string `json:"targets,omitempty"`
-	DryRun  bool              `json:"dry_run,omitempty"`
+	Pull     bool              `json:"pull"`
+	Push     bool              `json:"push"`
+	Sessions []string          `json:"sessions,omitempty"`
+	Targets  map[string]string `json:"targets,omitempty"`
+	DryRun   bool              `json:"dry_run,omitempty"`
 }
 
 // SyncResult summarizes a completed or dry-run sync operation.
@@ -438,12 +439,13 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 		}
 	}
 
-	// Push if any local session is missing or newer on this machine.
-	if req.Push && len(st.LocalNewer) > 0 {
+	// Push if any local session is missing or newer on this machine (or explicit sessions were chosen).
+	if req.Push && (len(st.LocalNewer) > 0 || len(req.Sessions) > 0) {
 		verify := true
 		bsum, berr := s.RunBackup(ctx, BackupRequest{
-			Verify: &verify,
-			Upload: true,
+			Sessions: req.Sessions,
+			Verify:   &verify,
+			Upload:   true,
 		}, prog)
 		if berr != nil {
 			return res, berr

@@ -215,6 +215,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/sessions/delete-batch", s.auth(s.post(s.handleDeleteSessionsBatch)))
 	mux.HandleFunc("/api/processes", s.auth(s.handleProcesses))
 	mux.HandleFunc("/api/archives", s.auth(s.handleArchives))
+	mux.HandleFunc("/api/archives/delete", s.auth(s.post(s.handleDeleteLocalArchive)))
 	mux.HandleFunc("/api/verify", s.auth(s.post(s.handleVerify)))
 	mux.HandleFunc("/api/backup", s.auth(s.post(s.handleBackup)))
 	mux.HandleFunc("/api/restore/preflight", s.auth(s.post(s.handleRestorePreflight)))
@@ -226,6 +227,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/remote/download", s.auth(s.post(s.handleRemoteDownload)))
 	mux.HandleFunc("/api/remote/delete", s.auth(s.post(s.handleRemoteDelete)))
 	mux.HandleFunc("/api/history", s.auth(s.handleHistory))
+	mux.HandleFunc("/api/history/clear", s.auth(s.post(s.handleHistoryClear)))
 	mux.HandleFunc("/api/rollback", s.auth(s.post(s.handleRollback)))
 	mux.HandleFunc("/api/clean", s.auth(s.post(s.handleClean)))
 	mux.HandleFunc("/api/config", s.auth(s.post(s.handleConfig)))
@@ -500,7 +502,28 @@ func (s *server) handleArchives(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	loc = s.svc.AnnotateLocalArchivesWithVPS(r.Context(), loc)
 	writeJSON(w, http.StatusOK, map[string]any{"local": loc})
+}
+
+func (s *server) handleDeleteLocalArchive(w http.ResponseWriter, r *http.Request) {
+	var req app.DeleteArchiveRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	res, err := s.svc.DeleteLocalArchive(ctx, req)
+	if err != nil {
+		status := http.StatusBadRequest
+		if res != nil && res.LocalDeleted {
+			status = http.StatusBadGateway
+		}
+		writeErr(w, status, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *server) handleVerify(w http.ResponseWriter, r *http.Request) {
@@ -690,6 +713,14 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		"journals": journals,
 		"clean":    cleanPreview,
 	})
+}
+
+func (s *server) handleHistoryClear(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.ClearHistory(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *server) handleRollback(w http.ResponseWriter, r *http.Request) {

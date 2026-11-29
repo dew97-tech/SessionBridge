@@ -1179,6 +1179,144 @@ function showRestoreStep(step) {
   });
 }
 
+const expandedArchiveRows = new Set();
+
+function pathBaseName(p) {
+  if (!p) return '';
+  const parts = String(p).split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : p;
+}
+
+function renderArchivePreviewHTML(mf) {
+  if (!mf) {
+    return '<div class="archive-preview muted">Preview is unavailable until this archive is downloaded or scanned locally.</div>';
+  }
+  const sessions = mf.sessions || [];
+  const host = mf.host || 'Unknown device';
+  const os = mf.os || '';
+  const arch = mf.arch ? ` (${mf.arch})` : '';
+  const created = fmtDate(mf.created_utc);
+  const profiles = (mf.profiles || []).map(p => appPretty(p.name));
+
+  let bodyHTML = '';
+  if (!sessions.length) {
+    bodyHTML = `<div class="muted">Whole-profile backup covering ${esc(profiles.join(', ') || 'configured tools')}.</div>`;
+  } else {
+    const groups = new Map();
+    for (const s of sessions) {
+      const proj = s.project || pathBaseName(s.project_path) || '(Workspace / Global)';
+      const gk = `${s.profile}::${proj}`;
+      let g = groups.get(gk);
+      if (!g) {
+        g = { profile: s.profile, project: proj, items: [] };
+        groups.set(gk, g);
+      }
+      g.items.push(s);
+    }
+    bodyHTML = `<div class="archive-preview-groups">${Array.from(groups.values()).map(g => `
+      <div class="archive-preview-group">
+        <div class="archive-preview-group-head">
+          <span class="tag ${appClass(g.profile)}">${esc(appPretty(g.profile))}</span>
+          <span class="archive-preview-proj" title="${esc(g.project)}">${esc(g.project)}</span>
+          <span class="muted num">(${g.items.length})</span>
+        </div>
+        <ul class="archive-preview-sessions">
+          ${g.items.map(s => `
+            <li>
+              <span class="archive-preview-title" title="${esc(s.title || s.id)}">${esc(s.title || s.id || '(Untitled)')}</span>
+              <span class="muted num">${fmtSize(s.size || 0)}</span>
+            </li>
+          `).join('')}
+        </ul>
+      </div>
+    `).join('')}</div>`;
+  }
+
+  return `<div class="archive-preview">
+    <div class="archive-preview-meta">
+      <span><strong>Device:</strong> ${esc(host)} · ${esc(os + arch)}</span>
+      <span><strong>Created:</strong> ${esc(created || '—')}</span>
+      <span><strong>Conversations:</strong> <span class="num">${sessions.length}</span></span>
+    </div>
+    ${bodyHTML}
+  </div>`;
+}
+
+function wireArchiveExpandRows(wrap) {
+  wrap.querySelectorAll('tr.archive-main-row').forEach(tr => {
+    const key = tr.dataset.archKey;
+    const btn = tr.querySelector('.btn-expand-row');
+    const detail = tr.nextElementSibling;
+    const toggle = () => {
+      const opening = detail.classList.contains('hidden');
+      detail.classList.toggle('hidden', !opening);
+      if (btn) btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      if (opening) expandedArchiveRows.add(key);
+      else expandedArchiveRows.delete(key);
+    };
+    if (btn) {
+      btn.onclick = e => {
+        e.stopPropagation();
+        toggle();
+      };
+    }
+    tr.onclick = e => {
+      if (e.target.closest('button, a, input, label')) return;
+      toggle();
+    };
+  });
+}
+
+function openDeleteLocalArchiveModal(a) {
+  const mf = a.manifest || {};
+  const deviceLabel = [mf.host, mf.os].filter(Boolean).join(' / ') || 'Unknown source';
+  const vpsNotice = a.on_vps
+    ? `<div class="warn-banner">${ICO.warn}<div><strong>Also stored on HostTier VPC:</strong> <code>${esc(a.remote_name || a.name)}</code>. Do you also want to delete the remote copy from your VPC?</div></div>`
+    : '';
+
+  const runDelete = async (deleteRemote) => {
+    const footBtns = document.querySelectorAll('#modalFoot button');
+    footBtns.forEach(b => { b.disabled = true; });
+    try {
+      const res = await api('/api/archives/delete', {
+        method: 'POST',
+        body: {
+          path: a.path,
+          delete_remote: !!deleteRemote,
+          remote_name: a.remote_name || '',
+        },
+      });
+      closeModal();
+      const msg = res.remote_deleted
+        ? `Deleted ${a.name} locally and on HostTier VPC`
+        : `Deleted local archive ${a.name}`;
+      notify(msg, 'ok');
+      await loadArchives();
+      loadSyncStatus();
+    } catch (err) {
+      footBtns.forEach(b => { b.disabled = false; });
+      notify(err.message, 'err');
+      loadArchives();
+    }
+  };
+
+  const buttons = [{ label: 'Cancel', cls: 'btn-ghost', onClick: closeModal }];
+  if (a.on_vps) {
+    buttons.push(
+      { label: 'Delete Local Only', cls: 'btn-secondary', onClick: () => runDelete(false) },
+      { label: 'Delete Local + VPS', cls: 'btn-danger', onClick: () => runDelete(true) }
+    );
+  } else {
+    buttons.push({ label: 'Delete Archive', cls: 'btn-danger', onClick: () => runDelete(false) });
+  }
+
+  showModal('Delete Backup Archive', `
+    ${vpsNotice}
+    <p>Delete <code>${esc(a.rel || a.name)}</code> (${esc(deviceLabel)} · ${a.sessions} conversation(s) · ${fmtSize(a.size)})?</p>
+    <p class="muted">Your live AI conversations on this device will stay intact; only the backup file is removed.</p>
+  `, buttons, { danger: true });
+}
+
 async function loadArchives() {
   const wrap = document.getElementById('archivesList');
   wrap.innerHTML = '<p class="muted">Loading archives…</p>';
@@ -1196,17 +1334,24 @@ async function loadArchives() {
         return;
       }
       wrap.innerHTML = `<table class="tbl"><thead><tr><th>Created</th><th>Source</th><th>Sessions</th><th>Size</th><th>Archive</th><th>Actions</th></tr></thead><tbody>` +
-        state.localArchives.map((a, idx) => `<tr>
-          <td data-label="Created">${fmtDate(a.manifest.created_utc)}</td>
-          <td data-label="Source">${esc(a.manifest.host)} / ${esc(a.manifest.os)}</td>
-          <td data-label="Sessions">${a.sessions}</td>
-          <td data-label="Size">${fmtSize(a.size)}</td>
-          <td data-label="Archive"><code>${esc(a.rel || a.name)}</code> ${a.verified ? '<span class="tag tag-ok">Verified</span>' : ''}</td>
-          <td data-label="Actions"><div class="cell-actions">
-            <button class="btn btn-sm btn-secondary verify-loc-btn" type="button" data-idx="${idx}">Verify</button>
-            <button class="btn btn-sm btn-primary open-loc-btn" type="button" data-idx="${idx}"><span>Open</span>${ICO.arrowRight}</button>
-          </div></td>
-        </tr>`).join('') + '</tbody></table>';
+        state.localArchives.map((a, idx) => {
+          const archKey = a.path || a.name;
+          const isOpen = expandedArchiveRows.has(archKey);
+          return `<tr class="archive-main-row" data-arch-key="${esc(archKey)}">
+            <td data-label="Created"><div class="archive-date-cell"><button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button><span>${fmtDate(a.manifest.created_utc)}</span></div></td>
+            <td data-label="Source">${esc(a.manifest.host)} / ${esc(a.manifest.os)}</td>
+            <td data-label="Sessions">${a.sessions}</td>
+            <td data-label="Size">${fmtSize(a.size)}</td>
+            <td data-label="Archive"><div class="archive-file-cell"><code title="${esc(a.rel || a.name)}">${esc(a.rel || a.name)}</code>${a.verified ? '<span class="tag tag-ok">Verified</span>' : ''}${a.on_vps ? '<span class="tag tag-accent">On VPS</span>' : ''}</div></td>
+            <td data-label="Actions"><div class="cell-actions">
+              <button class="btn btn-sm btn-secondary verify-loc-btn" type="button" data-idx="${idx}">Verify</button>
+              <button class="btn btn-sm btn-primary open-loc-btn" type="button" data-idx="${idx}"><span>Open</span>${ICO.arrowRight}</button>
+              <button class="btn btn-sm btn-ghost del-loc-btn" type="button" data-idx="${idx}">Delete</button>
+            </div></td>
+          </tr>
+          <tr class="archive-detail-row${isOpen ? '' : ' hidden'}"><td colspan="6">${renderArchivePreviewHTML(a.manifest)}</td></tr>`;
+        }).join('') + '</tbody></table>';
+      wireArchiveExpandRows(wrap);
       wrap.querySelectorAll('.verify-loc-btn').forEach(b => {
         b.onclick = () => {
           const a = state.localArchives[b.dataset.idx];
@@ -1217,6 +1362,9 @@ async function loadArchives() {
       });
       wrap.querySelectorAll('.open-loc-btn').forEach(b => {
         b.onclick = () => openArchiveForRestore(state.localArchives[b.dataset.idx]);
+      });
+      wrap.querySelectorAll('.del-loc-btn').forEach(b => {
+        b.onclick = () => openDeleteLocalArchiveModal(state.localArchives[b.dataset.idx]);
       });
       return;
     }
@@ -1232,17 +1380,23 @@ async function loadArchives() {
       return;
     }
     wrap.innerHTML = `<table class="tbl"><thead><tr><th>Modified</th><th>Source</th><th>Sessions</th><th>Size</th><th>File</th><th>Actions</th></tr></thead><tbody>` +
-      state.remoteArchives.map((a, idx) => `<tr>
-        <td data-label="Modified">${fmtDate(a.manifest ? a.manifest.created_utc : a.mod_time)}</td>
-        <td data-label="Source">${a.manifest ? esc(a.manifest.host + ' / ' + a.manifest.os) : '—'}</td>
-        <td data-label="Sessions">${a.manifest && a.manifest.sessions ? a.manifest.sessions.length : '?'}</td>
-        <td data-label="Size">${fmtSize(a.size)}</td>
-        <td data-label="File"><code>${esc(a.name)}</code> ${a.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : ''}</td>
-        <td data-label="Actions"><div class="cell-actions">
-          <button class="btn btn-sm btn-primary dl-rem-btn" type="button" data-idx="${idx}"><span>Download &amp; Open</span>${ICO.arrowRight}</button>
-          <button class="btn btn-sm btn-ghost del-rem-btn" type="button" data-idx="${idx}">Delete</button>
-        </div></td>
-      </tr>`).join('') + '</tbody></table>';
+      state.remoteArchives.map((a, idx) => {
+        const archKey = 'vps:' + a.name;
+        const isOpen = expandedArchiveRows.has(archKey);
+        return `<tr class="archive-main-row" data-arch-key="${esc(archKey)}">
+          <td data-label="Modified"><div class="archive-date-cell"><button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button><span>${fmtDate(a.manifest ? a.manifest.created_utc : a.mod_time)}</span></div></td>
+          <td data-label="Source">${a.manifest ? esc(a.manifest.host + ' / ' + a.manifest.os) : '—'}</td>
+          <td data-label="Sessions">${a.manifest && a.manifest.sessions ? a.manifest.sessions.length : '?'}</td>
+          <td data-label="Size">${fmtSize(a.size)}</td>
+          <td data-label="File"><div class="archive-file-cell"><code title="${esc(a.name)}">${esc(a.name)}</code>${a.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : ''}</div></td>
+          <td data-label="Actions"><div class="cell-actions">
+            <button class="btn btn-sm btn-primary dl-rem-btn" type="button" data-idx="${idx}"><span>Download &amp; Open</span>${ICO.arrowRight}</button>
+            <button class="btn btn-sm btn-ghost del-rem-btn" type="button" data-idx="${idx}">Delete</button>
+          </div></td>
+        </tr>
+        <tr class="archive-detail-row${isOpen ? '' : ' hidden'}"><td colspan="6">${renderArchivePreviewHTML(a.manifest)}</td></tr>`;
+      }).join('') + '</tbody></table>';
+    wireArchiveExpandRows(wrap);
     wrap.querySelectorAll('.dl-rem-btn').forEach(b => {
       b.onclick = () => {
         const ra = state.remoteArchives[b.dataset.idx];
@@ -1262,6 +1416,7 @@ async function loadArchives() {
             closeModal();
             notify(`Deleted remote archive ${ra.name}`, 'ok');
             loadArchives();
+            loadSyncStatus();
           } },
         ], { danger: true });
       };
@@ -1851,6 +2006,8 @@ async function loadHistory() {
   });
 
   const ents = res.entries || [];
+  const clearBtn = document.getElementById('clearHistoryBtn');
+  if (clearBtn) clearBtn.disabled = !ents.length;
   hEl.innerHTML = !ents.length
     ? renderEmptyState(ICO.history, 'No operation log entries', 'Backups, restores, verifications, and session deletions will appear here.')
     : `<table class="tbl"><thead><tr><th>Time</th><th>Operation</th><th>Status</th><th>Target</th><th>Details</th></tr></thead><tbody>` +
@@ -1861,6 +2018,33 @@ async function loadHistory() {
         <td data-label="Target"><code>${esc(e.archive || e.remote || e.journal || '')}</code></td>
         <td data-label="Details" class="muted">${e.error ? esc(e.error) : (e.size_bytes ? fmtSize(e.size_bytes) : '')}</td>
       </tr>`).join('') + '</tbody></table>';
+}
+
+const clearHistoryBtn = document.getElementById('clearHistoryBtn');
+if (clearHistoryBtn) {
+  clearHistoryBtn.onclick = () => {
+    showModal('Clear Operation Log', `
+      <p>Clear all recorded entries from your operation log?</p>
+      <p class="muted">Your local archives, AI conversations, and rollback journals will not be affected.</p>
+    `, [
+      { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+      { label: 'Clear Log', id: 'confirmClearHistoryBtn', cls: 'btn-danger', onClick: async () => {
+        const btn = document.getElementById('confirmClearHistoryBtn');
+        btn.disabled = true;
+        btn.textContent = 'Clearing…';
+        try {
+          await api('/api/history/clear', { method: 'POST', body: {} });
+          closeModal();
+          notify('Operation log cleared', 'ok');
+          await loadHistory();
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = 'Clear Log';
+          notify(err.message, 'err');
+        }
+      } },
+    ], { danger: true });
+  };
 }
 
 // ---- PATHS & PRESETS VIEW
@@ -2146,58 +2330,134 @@ document.getElementById('syncNowBtn').onclick = async () => {
   }
   const pullList = st.remote_newer || [];
   const pushList = st.local_newer || [];
-  const runningWarn = (st.running_apps && st.running_apps.length)
-    ? `<div class="warn-banner">${ICO.warn}<div><strong>Close running apps before pulling:</strong> ${esc(st.running_apps.map(appPretty).join(', '))}. Push-only remains safe while open.</div></div>`
+  const selectedList = getSelectedBackupSessions();
+  const hasSelected = selectedList.length > 0;
+  const selectedBytes = selectedList.reduce((acc, s) => acc + (s.Size || 0), 0);
+
+  const runningWarn = (st.running_apps && st.running_apps.length && pullList.length)
+    ? `<div class="warn-banner">${ICO.warn}<div><strong>Close running apps before downloading:</strong> ${esc(st.running_apps.map(appPretty).join(', '))}. Uploading stays safe while open.</div></div>`
     : '';
-  const pullRows = pullList.length
-    ? `<ul class="dossier-list">${pullList.slice(0, 8).map(d => `<li><span><strong>${esc(d.title)}</strong> <span class="muted">(${esc(appPretty(d.profile))})</span></span><span class="muted">${esc(d.needs_map ? 'Needs PathMap' : d.reason.replace('_', ' '))}</span></li>`).join('')}${pullList.length > 8 ? `<li class="muted">+${pullList.length - 8} more</li>` : ''}</ul>`
-    : '<span class="muted">Local sessions match remote archives</span>';
-  const pushRows = pushList.length
-    ? `<ul class="dossier-list">${pushList.slice(0, 8).map(d => `<li><span><strong>${esc(d.title)}</strong> <span class="muted">(${esc(appPretty(d.profile))})</span></span><span class="muted">${esc(d.reason.replace('_', ' '))}</span></li>`).join('')}${pushList.length > 8 ? `<li class="muted">+${pushList.length - 8} more</li>` : ''}</ul>`
-    : '<span class="muted">No newer local sessions</span>';
+
+  const pullPreview = pullList.length
+    ? `<ul class="sync-preview-list">${pullList.slice(0, 5).map(d => {
+        const badge = d.needs_map ? 'Pick folder' : (d.reason === 'newer_on_vps' ? 'Updated on VPS' : 'New on VPS');
+        return `<li><span><strong>${esc(d.title)}</strong> <span class="muted">(${esc(appPretty(d.profile))})</span></span><span class="muted">${esc(badge)}</span></li>`;
+      }).join('')}${pullList.length > 5 ? `<li class="muted">+${pullList.length - 5} more on VPS</li>` : ''}</ul>`
+    : '';
+
+  const renderPushPreview = (items, isSelectedList) => {
+    if (!items.length) return '';
+    return items.slice(0, 5).map(s => {
+      const title = isSelectedList ? s.Title : s.title;
+      const profile = isSelectedList ? s.Profile : s.profile;
+      const right = isSelectedList ? fmtSize(s.Size || 0) : (s.reason === 'newer_locally' ? 'Newer here' : 'Not on VPS yet');
+      return `<li><span><strong>${esc(title)}</strong> <span class="muted">(${esc(appPretty(profile))})</span></span><span class="muted">${esc(right)}</span></li>`;
+    }).join('') + (items.length > 5 ? `<li class="muted">+${items.length - 5} more</li>` : '');
+  };
+
+  const canPull = pullList.length > 0;
+  const canPush = hasSelected || pushList.length > 0;
+
+  const scopeHTML = hasSelected
+    ? `<div class="sync-scope-group">
+        <label class="check-inline"><input type="radio" name="syncPushScope" value="selected" checked> Upload the <strong>${selectedList.length} selected</strong> conversation(s) (${fmtSize(selectedBytes)})</label>
+        ${pushList.length ? `<label class="check-inline"><input type="radio" name="syncPushScope" value="all"> Upload all <strong>${pushList.length} unsynced</strong> local conversation(s)</label>` : ''}
+      </div>`
+    : '';
 
   showModal('Sync with HostTier VPC', `
     ${runningWarn}
-    <table class="meta-table">
-      <tbody>
-        <tr><th>Pull from VPC (${pullList.length})</th><td>${pullRows}</td></tr>
-        <tr><th>Push to VPC (${pushList.length})</th><td>${pushRows}</td></tr>
-      </tbody>
-    </table>
-    <div class="options-row">
-      <label class="check-inline"><input type="checkbox" id="syncPullChk" checked> Pull newer remote sessions &amp; shared PathMap</label>
-      <label class="check-inline"><input type="checkbox" id="syncPushChk" checked> Upload verified backup snapshot if newer locally</label>
+    <div class="sync-card">
+      <div class="sync-card-head">
+        <label class="check-inline">
+          <input type="checkbox" id="syncPullChk" ${canPull ? 'checked' : 'disabled'}>
+          <span><strong>From VPS to this device</strong></span>
+        </label>
+        <span class="tag ${canPull ? 'tag-accent' : ''}">${canPull ? `${pullList.length} update${pullList.length === 1 ? '' : 's'}` : 'Up to date'}</span>
+      </div>
+      <p class="sync-card-sub">${canPull ? 'Download new or updated conversations stored on your VPS.' : 'No newer conversations waiting on HostTier VPC.'}</p>
+      ${pullPreview}
+    </div>
+    <div class="sync-card">
+      <div class="sync-card-head">
+        <label class="check-inline">
+          <input type="checkbox" id="syncPushChk" ${canPush ? 'checked' : 'disabled'}>
+          <span><strong>From this device to VPS</strong></span>
+        </label>
+        <span class="tag ${canPush ? 'tag-ok' : ''}">${hasSelected ? `${selectedList.length} selected` : (pushList.length ? `${pushList.length} not on VPS` : 'Backed up')}</span>
+      </div>
+      <p class="sync-card-sub">${canPush ? 'Pack a verified snapshot locally and upload it to your HostTier VPC folder.' : 'Every local conversation is already backed up on HostTier VPC.'}</p>
+      ${scopeHTML}
+      ${canPush ? `<ul id="syncPushPreviewList" class="sync-preview-list">${renderPushPreview(hasSelected ? selectedList : pushList, hasSelected)}</ul>` : ''}
     </div>
   `, [
     { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
-    { label: 'Run Sync', cls: 'btn-primary', onClick: () => {
+    { label: 'Upload', id: 'confirmSyncRunBtn', cls: 'btn-primary', onClick: () => {
       const pull = document.getElementById('syncPullChk').checked;
       const push = document.getElementById('syncPushChk').checked;
-      if (!pull && !push) {
-        notify('Select Pull, Push, or both.', 'err');
-        return;
+      if (!pull && !push) return;
+      const scopeEl = document.querySelector('input[name="syncPushScope"]:checked');
+      const useSelected = push && hasSelected && (!scopeEl || scopeEl.value === 'selected');
+      const payload = { pull, push };
+      if (useSelected) {
+        payload.sessions = selectedList.map(s => s.Key);
       }
-      runJobModal('Syncing with HostTier VPC', '/api/sync/run', { pull, push }, async res => {
+      runJobModal('Syncing with HostTier VPC', '/api/sync/run', payload, async res => {
         await loadBackupSessions();
         await loadSyncStatus();
-        const pmNote = res.pathmap ? `${res.pathmap.added_local} pulled / ${res.pathmap.added_remote} pushed` : 'unchanged';
+        const pmNote = res.pathmap ? `${res.pathmap.added_local} pulled / ${res.pathmap.added_remote} shared` : '';
         const warnHtml = (res.warnings && res.warnings.length)
           ? `<div class="warn-banner">${ICO.warn}<div>${res.warnings.map(esc).join('<br>')}</div></div>`
           : '';
         showModal('Sync Complete', `
           ${warnHtml}
           <div class="summary-strip">
-            <div class="stat-pair"><strong>${res.pulled_sessions}</strong><span class="muted">pulled</span></div>
+            <div class="stat-pair"><strong>${res.pulled_sessions}</strong><span class="muted">downloaded</span></div>
             <div class="stat-pair"><strong>${res.pulled_added + res.pulled_updated}</strong><span class="muted">files updated</span></div>
-            <div class="stat-pair"><strong>${res.pushed ? res.pushed_sessions : 0}</strong><span class="muted">pushed</span></div>
+            <div class="stat-pair"><strong>${res.pushed ? res.pushed_sessions : 0}</strong><span class="muted">uploaded</span></div>
           </div>
-          <p><strong>Shared PathMap:</strong> ${esc(pmNote)}</p>
-          ${res.pushed_archive ? `<p><strong>Uploaded:</strong> <code>${esc(res.pushed_archive)}</code></p>` : ''}
+          ${res.pushed_archive ? `<p><strong>Saved to VPS:</strong> <code>${esc(res.pushed_archive)}</code></p>` : ''}
+          ${pmNote && (res.pathmap.added_local || res.pathmap.added_remote) ? `<p class="muted">Folder mappings synced (${esc(pmNote)})</p>` : ''}
           <p class="muted num">Completed in ${(res.elapsed_ms / 1000).toFixed(1)}s</p>
         `, [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
       });
     } },
   ]);
+
+  const updateSyncModalState = () => {
+    const pull = document.getElementById('syncPullChk').checked;
+    const push = document.getElementById('syncPushChk').checked;
+    const scopeEl = document.querySelector('input[name="syncPushScope"]:checked');
+    const useSelected = hasSelected && (!scopeEl || scopeEl.value === 'selected');
+    const listEl = document.getElementById('syncPushPreviewList');
+    if (listEl) {
+      listEl.innerHTML = renderPushPreview(useSelected ? selectedList : pushList, useSelected);
+    }
+    const btn = document.getElementById('confirmSyncRunBtn');
+    if (!btn) return;
+    if (!pull && !push) {
+      btn.disabled = true;
+      btn.textContent = 'Select an Action';
+    } else if (pull && push) {
+      btn.disabled = false;
+      btn.textContent = 'Sync Both Ways';
+    } else if (push) {
+      btn.disabled = false;
+      btn.textContent = useSelected
+        ? `Upload ${selectedList.length} Selected`
+        : `Upload ${pushList.length} to VPS`;
+    } else {
+      btn.disabled = false;
+      btn.textContent = `Download ${pullList.length} from VPS`;
+    }
+  };
+
+  document.getElementById('syncPullChk').onchange = updateSyncModalState;
+  document.getElementById('syncPushChk').onchange = updateSyncModalState;
+  document.querySelectorAll('input[name="syncPushScope"]').forEach(r => {
+    r.onchange = updateSyncModalState;
+  });
+  updateSyncModalState();
 };
 
 document.getElementById('syncPathMapBtn').onclick = async () => {
