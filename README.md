@@ -74,7 +74,8 @@ sessionbridge install-desktop   # adds SessionBridge to Omarchy launcher / Windo
 
 You can switch seamlessly between **Desktop UI ⇄ Terminal UI** anytime via the top-bar button in the Desktop UI or by pressing `g` in the Terminal UI.
 
-- **Desktop UI:** Includes **Sessions & Back up**, the 4-step **Restore** wizard with Batch Project Destination Mapping, **HostTier VPC (SFTP)** sync, **History & Rollback**, and **Paths & Presets**, with live running-app lock telemetry and Dark/Light themes.
+- **Desktop UI:** Includes **Sessions & Back up**, the 4-step **Restore** wizard (with expandable archive previews, **Batch Project Destination Mapping**, **`On VPS`** indicators, and safe Local vs Local+VPS archive deletion), **HostTier VPC (SFTP)** sync (plain-English **Sync…** modal supporting selected or all unsynced uploads), **History & Rollback** (with **Clear Log**), and **Paths & Presets**, plus live running-app lock telemetry and Dark/Light themes.
+- **Migration Runbook:** See [docs/cross-os-migration-runbook.md](docs/cross-os-migration-runbook.md) for step-by-step guides covering **Omarchy Linux ↔ Windows 11** and **same-OS different-folder** migrations.
 - **Safe Session Deletion:** Selecting one or more sessions highlights the checked rows, turns row `Delete` actions crimson, and reveals **`Delete Selected (N)`** in the action dock. Both single-row and batch deletion refuse if owning apps are running and enforce a two-step confirmation (Warning 1 metadata dossier -> Warning 2 irreversible quarantine-bypass check requiring typing `DELETE`).
 
 ### Terminal UI Keys
@@ -143,22 +144,26 @@ sessionbridge verify ~/sessionbridge-backups/sessionbridge-myhost-windows-202611
 sessionbridge restore ~/sessionbridge-backups/sessionbridge-myhost-windows-20261120T145552Z.tar.zst --profile claude-code
 ```
 
-## Moving to the other OS
+## Moving to the other OS (or another Linux device with different folder names)
 
-1. On the old OS: back up (the TUI or `sessionbridge backup`).
-2. Copy the `.tar.zst` file across (USB stick, a synced folder, a shared drive).
-   If you share an NTFS drive with Linux, turn off Windows Fast Startup first or Linux mounts it read-only.
-3. On the new OS: open each app once so its data folders exist, then **close the apps**.
-4. Run `sessionbridge`, open the Restore tab, pick the archive and the sessions, and choose a project folder for each one.
+> Full step-by-step guide (GUI + CLI + troubleshooting): [Cross-OS & Multi-Device Migration Runbook](docs/cross-os-migration-runbook.md).
 
-Cross-OS restore only handles **selected sessions**, never whole profiles. SessionBridge rewrites the
+1. On the source device: back up and optionally upload via **HostTier VPC** (**Upload to HostTier VPC** or **Sync…**), or run `sessionbridge backup --upload` / `sessionbridge sync --push-only --yes`.
+2. If moving offline instead of VPS: copy the `.tar.zst` file across (USB stick or shared drive). If you share an NTFS drive with Linux, turn off Windows Fast Startup first or Linux mounts it read-only.
+3. On the destination device: open each app once so its data folders exist (and open the target folder once in Antigravity so its workspace exists), then **close the apps**.
+4. Run `sessionbridge`, open **Restore**, expand/open your archive from **Local Archives** or **HostTier VPC**, pick the sessions to move, and choose the target project folder in **Step 3: Destinations** (or pass `--session ... --to FOLDER` on CLI).
+
+Cross-OS restore and different-folder relocations only handle **selected sessions**, never whole profiles. SessionBridge rewrites the
 project paths inside each conversation to the folder you picked: Claude Code transcripts are moved to the
 matching `projects/` folder and their working directory is updated, Claude Desktop Code-tab cards and
 Antigravity workspace entries are rewritten too. The contents of Antigravity conversation files are copied
 unchanged.
 
+- **Omarchy ↔ Windows 11:** Add pairs in `pathmap` (or click **Save PathMap** in Step 3 and **Sync PathMap** across devices) so recurring **Sync…** runs map paths automatically.
+- **Omarchy A ↔ Omarchy B (same OS, different folder name):** Always restore via **Selected Sessions → Destinations** (**Same Project** batch button) or `--session ... --to /new/folder` (or link the paths with `ln -s`).
+
 Paths other than the project folder (for example a file the conversation once mentioned) are kept as they
-were and reported as warnings. To map them automatically, add a `pathmap` entry (below).
+were and reported as warnings. To map them automatically across Windows ↔ Linux, add a `pathmap` entry (below).
 
 ## Configuration
 
