@@ -51,8 +51,16 @@ type SyncStatus struct {
 	Configured     bool              `json:"configured"`
 	RemoteHost     string            `json:"remote_host,omitempty"`
 	RemoteDir      string            `json:"remote_dir,omitempty"`
+	FolderLive     bool              `json:"folder_live"`
+	FolderWritable bool              `json:"folder_writable"`
+	LatencyMs      int64             `json:"latency_ms"`
 	CheckedAt      time.Time         `json:"checked_at"`
 	RemoteArchives int               `json:"remote_archives"`
+	LatestArchive  string            `json:"latest_archive,omitempty"`
+	LatestBackupAt *time.Time        `json:"latest_backup_at,omitempty"`
+	BackedUpCount  int               `json:"backed_up_count"`
+	TotalLocal     int               `json:"total_local"`
+	BackedUpStatus map[string]string `json:"backed_up_status,omitempty"`
 	InSync         bool              `json:"in_sync"`
 	RemoteNewer    []SyncSessionDiff `json:"remote_newer,omitempty"`
 	LocalNewer     []SyncSessionDiff `json:"local_newer,omitempty"`
@@ -167,6 +175,32 @@ type remoteLatest struct {
 	sourceHost string
 }
 
+// RenameRemoteFolder renames the remote backup directory on HostTier VPC and saves the new path in config.json.
+func (s *Service) RenameRemoteFolder(ctx context.Context, newDir string) (string, error) {
+	c, err := s.remoteClient()
+	if err != nil {
+		return "", err
+	}
+	renamed, err := c.RenameDir(ctx, newDir)
+	if err != nil {
+		return "", err
+	}
+	cfg := s.Config()
+	oldDir := cfg.Remote.RemoteDir
+	cfg.Remote.RemoteDir = renamed
+	if err := s.SaveConfig(cfg); err != nil {
+		return "", err
+	}
+	s.appendHistory(config.HistoryEntry{
+		Kind:    "rename",
+		OS:      runtime.GOOS,
+		Archive: oldDir,
+		Remote:  renamed,
+		Status:  "ok",
+	})
+	return renamed, nil
+}
+
 // SyncStatus compares local sessions against the newest copies indexed in HostTier VPC archives.
 func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 	cfg := s.Config()
@@ -177,13 +211,22 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		CheckedAt:    time.Now().UTC(),
 		PathMapPairs: len(cfg.PathMap),
 	}
-	if cfg.Remote.Host == "" {
+	if cfg.Remote.Host == "" || !cfg.Remote.Enabled {
 		st.Configured = false
 		return st, nil
 	}
-	if !cfg.Remote.Enabled {
-		st.Configured = false
-		return st, nil
+
+	tr, err := s.RemoteTest(ctx)
+	if err != nil {
+		st.FolderLive = false
+		st.Error = err.Error()
+		return st, err
+	}
+	st.FolderLive = true
+	st.FolderWritable = tr.Writable
+	st.LatencyMs = tr.LatencyMs
+	if tr.RemoteDir != "" {
+		st.RemoteDir = tr.RemoteDir
 	}
 
 	rems, err := s.RemoteList(ctx)
@@ -192,6 +235,14 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		return st, err
 	}
 	st.RemoteArchives = len(rems)
+	if len(rems) > 0 {
+		st.LatestArchive = rems[0].Name
+		t := rems[0].ModTime
+		if rems[0].Manifest != nil && !rems[0].Manifest.CreatedUTC.IsZero() {
+			t = rems[0].Manifest.CreatedUTC
+		}
+		st.LatestBackupAt = &t
+	}
 
 	latestRemote := map[string]remoteLatest{}
 	for _, ra := range rems {
@@ -216,6 +267,8 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		st.Error = err.Error()
 		return st, err
 	}
+	st.TotalLocal = len(locals)
+	st.BackedUpStatus = make(map[string]string, len(locals))
 	localByKey := make(map[string]catalog.Session, len(locals))
 	for _, l := range locals {
 		localByKey[l.Key] = l
@@ -256,24 +309,35 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 
 	for _, loc := range locals {
 		rl, ok := latestRemote[loc.Key]
-		if !ok || loc.Updated.After(rl.entry.Updated.Add(syncTimeSkew)) {
-			reason := "missing_remotely"
-			var remTime time.Time
-			if ok {
-				reason = "newer_locally"
-				remTime = rl.entry.Updated
-			}
+		if !ok {
+			st.LocalNewer = append(st.LocalNewer, SyncSessionDiff{
+				Key:          loc.Key,
+				Profile:      loc.Profile,
+				Title:        loc.Title,
+				Project:      loc.Project,
+				ProjectPath:  loc.ProjectPath,
+				Reason:       "missing_remotely",
+				LocalUpdated: loc.Updated,
+				Size:         loc.Size,
+			})
+			continue
+		}
+		st.BackedUpCount++
+		if loc.Updated.After(rl.entry.Updated.Add(syncTimeSkew)) {
+			st.BackedUpStatus[loc.Key] = "outdated"
 			st.LocalNewer = append(st.LocalNewer, SyncSessionDiff{
 				Key:           loc.Key,
 				Profile:       loc.Profile,
 				Title:         loc.Title,
 				Project:       loc.Project,
 				ProjectPath:   loc.ProjectPath,
-				Reason:        reason,
+				Reason:        "newer_locally",
 				LocalUpdated:  loc.Updated,
-				RemoteUpdated: remTime,
+				RemoteUpdated: rl.entry.Updated,
 				Size:          loc.Size,
 			})
+		} else {
+			st.BackedUpStatus[loc.Key] = "synced"
 		}
 	}
 

@@ -221,6 +221,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/restore/plan", s.auth(s.post(s.handleRestorePlan)))
 	mux.HandleFunc("/api/restore/apply", s.auth(s.post(s.handleRestoreApply)))
 	mux.HandleFunc("/api/remote/test", s.auth(s.post(s.handleRemoteTest)))
+	mux.HandleFunc("/api/remote/rename-dir", s.auth(s.post(s.handleRemoteRenameDir)))
 	mux.HandleFunc("/api/remote/upload", s.auth(s.post(s.handleRemoteUpload)))
 	mux.HandleFunc("/api/remote/download", s.auth(s.post(s.handleRemoteDownload)))
 	mux.HandleFunc("/api/remote/delete", s.auth(s.post(s.handleRemoteDelete)))
@@ -595,6 +596,27 @@ func (s *server) handleRemoteTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *server) handleRemoteRenameDir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		NewDir string `json:"new_dir"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	renamed, err := s.svc.RenameRemoteFolder(ctx, req.NewDir)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"remote_dir": renamed,
+		"config":     s.svc.Config(),
+	})
 }
 
 func (s *server) handleRemoteUpload(w http.ResponseWriter, r *http.Request) {

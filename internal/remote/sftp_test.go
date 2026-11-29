@@ -226,3 +226,66 @@ func TestSFTPSharedPathMapRoundTrip(t *testing.T) {
 		t.Fatalf("ReadPathMap got %+v (err=%v), want %+v", got, err, want)
 	}
 }
+
+func TestSFTPRenameDir(t *testing.T) {
+	remoteRoot := t.TempDir()
+	host, port := startMockSFTPServer(t, remoteRoot, "david", "hosttier-pw")
+	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
+	oldDir := filepath.ToSlash(filepath.Join(remoteRoot, "old-backups"))
+	newDir := filepath.ToSlash(filepath.Join(remoteRoot, "SessionBridge"))
+
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "keep.txt"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := NewClient(config.RemoteConfig{
+		Enabled:   true,
+		Provider:  "HOSTTIER",
+		Protocol:  "sftp",
+		Host:      host,
+		Port:      port,
+		User:      "david",
+		Auth:      "password",
+		RemoteDir: oldDir,
+	}, config.Secrets{RemotePassword: "hosttier-pw"}, knownHosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// Invalid paths rejected before dial.
+	for _, bad := range []string{"", "/", "relative/dir", `/a/../b`, `/bad\path`} {
+		if _, err := c.RenameDir(ctx, bad); err == nil {
+			t.Errorf("RenameDir accepted invalid path %q", bad)
+		}
+	}
+
+	renamed, err := c.RenameDir(ctx, newDir)
+	if err != nil || renamed != newDir {
+		t.Fatalf("RenameDir failed: %q %v", renamed, err)
+	}
+	if _, err := os.Stat(filepath.Join(newDir, "keep.txt")); err != nil {
+		t.Fatalf("expected contents preserved in renamed dir: %v", err)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("expected old dir %s moved away", oldDir)
+	}
+
+	// Collision check: renaming old (missing) -> existing newDir fails cleanly.
+	if _, err := c.RenameDir(ctx, newDir); err == nil {
+		t.Fatal("expected error when target folder already exists")
+	}
+
+	// Creating fresh folder when previous RemoteDir doesn't exist yet.
+	freshDir := filepath.ToSlash(filepath.Join(remoteRoot, "BrandNew"))
+	c.cfg.RemoteDir = filepath.ToSlash(filepath.Join(remoteRoot, "nonexistent"))
+	if _, err := c.RenameDir(ctx, freshDir); err != nil {
+		t.Fatalf("expected RenameDir to create missing folder: %v", err)
+	}
+	if st, err := os.Stat(freshDir); err != nil || !st.IsDir() {
+		t.Fatalf("expected %s directory created", freshDir)
+	}
+}

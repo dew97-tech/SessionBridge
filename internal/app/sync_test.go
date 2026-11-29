@@ -161,7 +161,7 @@ func TestSyncPathMapAndPushPullSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !stA.Configured || stA.InSync || len(stA.LocalNewer) != 1 || stA.LocalNewer[0].Reason != "missing_remotely" {
+	if !stA.Configured || !stA.FolderLive || !stA.FolderWritable || stA.InSync || stA.BackedUpCount != 0 || stA.TotalLocal != 1 {
 		t.Fatalf("unexpected stA: %+v", stA)
 	}
 
@@ -174,13 +174,28 @@ func TestSyncPathMapAndPushPullSync(t *testing.T) {
 		t.Fatalf("unexpected resA: %+v", resA)
 	}
 
-	// Second status check on Machine A shows InSync == true.
+	// Second status check on Machine A shows InSync == true, BackedUpCount == 1, and "synced" badge status.
 	stA2, err := svcA.SyncStatus(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !stA2.InSync {
-		t.Fatalf("expected InSync=true after push, got remote=%d local=%d", len(stA2.RemoteNewer), len(stA2.LocalNewer))
+	if !stA2.InSync || stA2.BackedUpCount != 1 || stA2.BackedUpStatus["claude-code:sessA"] != "synced" || stA2.LatestArchive == "" {
+		t.Fatalf("expected InSync=true & synced badge after push, got %+v", stA2)
+	}
+
+	// Rename remote folder in place and verify config updates + folder stays live with archives intact.
+	newRemoteDir := filepath.ToSlash(filepath.Join(remoteRoot, "SessionBridgeRenamed"))
+	renamed, err := svcA.RenameRemoteFolder(ctx, newRemoteDir)
+	if err != nil || renamed != newRemoteDir {
+		t.Fatalf("RenameRemoteFolder failed: %q %v", renamed, err)
+	}
+	if svcA.Config().Remote.RemoteDir != newRemoteDir {
+		t.Fatalf("config RemoteDir not updated: %q", svcA.Config().Remote.RemoteDir)
+	}
+	cfgA.Remote.RemoteDir = newRemoteDir
+	stA3, err := svcA.SyncStatus(ctx)
+	if err != nil || !stA3.FolderLive || stA3.BackedUpCount != 1 {
+		t.Fatalf("expected renamed folder live with existing backup, got %+v %v", stA3, err)
 	}
 
 	// Machine B (empty local sessions & empty PathMap) pulls from Machine A archive.
