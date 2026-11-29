@@ -229,6 +229,10 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/clean", s.auth(s.post(s.handleClean)))
 	mux.HandleFunc("/api/config", s.auth(s.post(s.handleConfig)))
 	mux.HandleFunc("/api/pathmap", s.auth(s.post(s.handlePathMap)))
+	mux.HandleFunc("/api/pathmap/sync", s.auth(s.post(s.handleSyncPathMap)))
+	mux.HandleFunc("/api/sync/status", s.auth(s.handleSyncStatus))
+	mux.HandleFunc("/api/sync/run", s.auth(s.post(s.handleSyncRun)))
+	mux.HandleFunc("/api/autosync", s.auth(s.handleAutoSync))
 	mux.HandleFunc("/api/presets", s.auth(s.post(s.handlePresets)))
 	mux.HandleFunc("/api/presets/run", s.auth(s.post(s.handleRunPreset)))
 	mux.HandleFunc("/api/fs/browse", s.auth(s.handleBrowse))
@@ -769,6 +773,75 @@ func (s *server) handlePathMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"pathmap": cfg.PathMap})
+}
+
+func (s *server) handleSyncPathMap(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	res, err := s.svc.SyncPathMap(ctx)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	st, err := s.svc.SyncStatus(ctx)
+	if err != nil && st == nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *server) handleSyncRun(w http.ResponseWriter, r *http.Request) {
+	var req app.SyncRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	id := s.startJob("sync", func(prog progress.Func) (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		return s.svc.RunSync(ctx, req, prog)
+	})
+	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": id})
+}
+
+func (s *server) handleAutoSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, s.svc.AutoSyncStatus())
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, errors.New("GET or POST required"))
+		return
+	}
+	var req struct {
+		Enabled         bool `json:"enabled"`
+		IntervalMinutes int  `json:"interval_minutes"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if !req.Enabled {
+		if err := s.svc.UninstallAutoSync(); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.svc.AutoSyncStatus())
+		return
+	}
+	st, err := s.svc.InstallAutoSync(req.IntervalMinutes, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *server) handlePresets(w http.ResponseWriter, r *http.Request) {

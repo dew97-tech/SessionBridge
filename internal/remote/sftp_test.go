@@ -18,6 +18,7 @@ import (
 
 	"sessionbridge/internal/archive"
 	"sessionbridge/internal/config"
+	"sessionbridge/internal/pathmap"
 )
 
 func startMockSFTPServer(t *testing.T, rootDir, wantUser, wantPass string) (string, int) {
@@ -189,5 +190,39 @@ func TestValidateRemoteNameRejectsTraversal(t *testing.T) {
 		if err := c.Delete(ctx, name); err == nil {
 			t.Errorf("Delete accepted invalid remote name %q", name)
 		}
+	}
+}
+
+func TestSFTPSharedPathMapRoundTrip(t *testing.T) {
+	remoteRoot := t.TempDir()
+	host, port := startMockSFTPServer(t, remoteRoot, "david", "hosttier-pw")
+	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
+	c, err := NewClient(config.RemoteConfig{
+		Enabled:   true,
+		Provider:  "HOSTTIER",
+		Protocol:  "sftp",
+		Host:      host,
+		Port:      port,
+		User:      "david",
+		Auth:      "password",
+		RemoteDir: filepath.ToSlash(filepath.Join(remoteRoot, "shared")),
+	}, config.Secrets{RemotePassword: "hosttier-pw"}, knownHosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	pm0, err := c.ReadPathMap(ctx)
+	if err != nil || pm0 != nil {
+		t.Fatalf("expected nil,nil on missing shared-pathmap.json, got %+v %v", pm0, err)
+	}
+	want := pathmap.Map{
+		{Windows: `C:\Users\David\Projects\App`, Linux: "/home/david/Documents/projects/App"},
+	}
+	if err := c.WritePathMap(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.ReadPathMap(ctx)
+	if err != nil || len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("ReadPathMap got %+v (err=%v), want %+v", got, err, want)
 	}
 }

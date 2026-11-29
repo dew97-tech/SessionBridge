@@ -537,6 +537,60 @@ h2 {
   gap: var(--sp-3);
 }
 
+/* HostTier Sync Bar */
+.sync-bar {
+  padding: var(--sp-3) var(--sp-4);
+}
+
+.sync-bar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.sync-bar-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.sync-bar-meta .ico {
+  color: var(--accent-fg);
+}
+
+.sync-bar.sync-has-updates .sync-bar-meta .ico {
+  color: var(--ok-fg);
+}
+
+.sync-bar.sync-warn .sync-bar-meta .ico {
+  color: var(--warn-fg);
+}
+
+.sync-bar-text {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sync-bar-text strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sync-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
 .dest-row {
   display: flex;
   align-items: center;

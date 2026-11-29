@@ -53,13 +53,27 @@ func TestGUIServerAuthBootstrapAndSecretRedaction(t *testing.T) {
 	}
 
 	// Mutating endpoints must reject GET requests even with a valid session cookie.
-	req = httptest.NewRequest(http.MethodGet, "/api/ui/quit", nil)
-	req.Host = "127.0.0.1:8080"
-	req.AddCookie(&http.Cookie{Name: "sb_token", Value: s.token})
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405 on GET /api/ui/quit, got %d", rec.Code)
+	for _, route := range []string{"/api/ui/quit", "/api/sync/run", "/api/pathmap/sync"} {
+		req = httptest.NewRequest(http.MethodGet, route, nil)
+		req.Host = "127.0.0.1:8080"
+		req.AddCookie(&http.Cookie{Name: "sb_token", Value: s.token})
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("expected 405 on GET %s, got %d", route, rec.Code)
+		}
+	}
+
+	// GET /api/sync/status and /api/autosync respond cleanly with token.
+	for _, route := range []string{"/api/sync/status", "/api/autosync"} {
+		req = httptest.NewRequest(http.MethodGet, route, nil)
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("X-SB-Token", s.token)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 on GET %s, got %d (%s)", route, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Switch to TUI endpoint sets switchTUI flag.
