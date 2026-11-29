@@ -39,4 +39,19 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 	if !bytes.Equal(got, payload) {
 		t.Fatal("decrypted bytes do not match original")
 	}
+
+	// Trailing unauthenticated byte after final chunk must be rejected and clean up partial output.
+	f, err := os.OpenFile(enc, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write([]byte{0x42})
+	_ = f.Close()
+	decTrailing := filepath.Join(dir, "trailing.tar.zst")
+	if err := DecryptFile(enc, decTrailing, "super-secret-pass"); err == nil {
+		t.Fatal("expected trailing byte after final chunk to be rejected")
+	}
+	if _, err := os.Stat(decTrailing); !os.IsNotExist(err) {
+		t.Fatalf("expected failed decryption output to be removed")
+	}
 }

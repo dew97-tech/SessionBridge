@@ -14,6 +14,7 @@ import (
 
 	"sessionbridge/internal/backup"
 	"sessionbridge/internal/catalog"
+	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/sqlitesnap"
 )
 
@@ -172,8 +173,12 @@ func TestAntigravityRelocateRewritesProtobufMetadata(t *testing.T) {
 	newURI := "file://" + newPath
 
 	ws := pbStr(1, oldURI)
-	trajMeta := bytes.Join([][]byte{pbBytes(1, ws), pbStr(6, "a"), pbStr(7, oldURI)}, nil)
+	trajMeta := bytes.Join([][]byte{pbBytes(1, ws), pbStr(6, "a"), pbStr(7, oldURI), pbStr(18, "source-proj-id-9999")}, nil)
 	rawSummary := bytes.Join([][]byte{pbStr(1, "SEO Task"), pbBytes(9, ws), pbBytes(17, trajMeta)}, nil)
+
+	targetWS := pbStr(1, newURI)
+	targetMeta := bytes.Join([][]byte{pbBytes(1, targetWS), pbStr(6, "existing"), pbStr(7, newURI), pbStr(18, "target-proj-id-1111")}, nil)
+	targetSummary := bytes.Join([][]byte{pbStr(1, "Existing Office Task"), pbBytes(9, targetWS), pbBytes(17, targetMeta)}, nil)
 
 	adb := filepath.Join(e.ag, "conversations", "a.db")
 	execDB(t, adb, "CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB)")
@@ -196,7 +201,17 @@ func TestAntigravityRelocateRewritesProtobufMetadata(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES ('a','SEO Task','',6,'2026-11-24 10:00:00+00:00',?,'2026-11-24 10:00:00+00:00',?)`, `["`+oldURI+`"]`, rawSummary); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES ('existing','Existing Office Task','',6,'2026-11-24 09:00:00+00:00',?,'2026-11-24 09:00:00+00:00',?)`, `["`+newURI+`"]`, targetSummary); err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
+
+	cachePath := filepath.Join(e.ag, "agyhub_summaries_proto.pb")
+	cacheData := bytes.Join([][]byte{
+		pbBytes(1, bytes.Join([][]byte{pbStr(1, "a"), pbBytes(2, rawSummary)}, nil)),
+		pbBytes(1, bytes.Join([][]byte{pbStr(1, "other"), pbBytes(2, rawSummary)}, nil)),
+	}, nil)
+	write(t, cachePath, string(cacheData))
 
 	arch, _, err := backup.Run(backup.Options{Sessions: []string{"antigravity:a"}, Dest: e.dest, Procs: noProcs, Versions: noVersions})
 	if err != nil {
@@ -236,6 +251,9 @@ func TestAntigravityRelocateRewritesProtobufMetadata(t *testing.T) {
 	if bytes.Contains(gotRaw, []byte(oldURI)) || bytes.Count(gotRaw, []byte(newURI)) != 3 {
 		t.Errorf("raw_summary URIs not rewritten: old=%v newCount=%d", bytes.Contains(gotRaw, []byte(oldURI)), bytes.Count(gotRaw, []byte(newURI)))
 	}
+	if gotPID := pathmap.ProtobufGetString(gotRaw, []uint64{17, 18}); gotPID != "target-proj-id-1111" {
+		t.Errorf("raw_summary projectId = %q, want target-proj-id-1111", gotPID)
+	}
 
 	db, err = sql.Open("sqlite", sqlitesnap.URI(adb, "mode=ro"))
 	if err != nil {
@@ -248,5 +266,20 @@ func TestAntigravityRelocateRewritesProtobufMetadata(t *testing.T) {
 	db.Close()
 	if bytes.Contains(gotTraj, []byte(oldURI)) || bytes.Count(gotTraj, []byte(newURI)) != 2 {
 		t.Errorf("trajectory_metadata_blob URIs not rewritten: old=%v newCount=%d", bytes.Contains(gotTraj, []byte(oldURI)), bytes.Count(gotTraj, []byte(newURI)))
+	}
+	if gotPID := pathmap.ProtobufGetString(gotTraj, []uint64{18}); gotPID != "target-proj-id-1111" {
+		t.Errorf("trajectory_metadata_blob projectId = %q, want target-proj-id-1111", gotPID)
+	}
+
+	gotCache, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exactNew := bytes.Count(gotCache, []byte(newURI)) - bytes.Count(gotCache, []byte(oldURI))
+	if exactNew != 3 || bytes.Count(gotCache, []byte(oldURI)) != 3 {
+		t.Errorf("agyhub_summaries_proto.pb want 3 new (for a) and 3 old (for other), got new=%d old=%d", exactNew, bytes.Count(gotCache, []byte(oldURI)))
+	}
+	if bytes.Count(gotCache, []byte("target-proj-id-1111")) != 1 || bytes.Count(gotCache, []byte("source-proj-id-9999")) != 1 {
+		t.Errorf("agyhub_summaries_proto.pb projectId not updated selectively")
 	}
 }

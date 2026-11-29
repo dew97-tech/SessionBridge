@@ -211,30 +211,30 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/bootstrap", s.auth(s.handleBootstrap))
 	mux.HandleFunc("/api/discover", s.auth(s.handleDiscover))
 	mux.HandleFunc("/api/sessions", s.auth(s.handleSessions))
-	mux.HandleFunc("/api/sessions/delete", s.auth(s.handleDeleteSession))
-	mux.HandleFunc("/api/sessions/delete-batch", s.auth(s.handleDeleteSessionsBatch))
+	mux.HandleFunc("/api/sessions/delete", s.auth(s.post(s.handleDeleteSession)))
+	mux.HandleFunc("/api/sessions/delete-batch", s.auth(s.post(s.handleDeleteSessionsBatch)))
 	mux.HandleFunc("/api/processes", s.auth(s.handleProcesses))
 	mux.HandleFunc("/api/archives", s.auth(s.handleArchives))
-	mux.HandleFunc("/api/verify", s.auth(s.handleVerify))
-	mux.HandleFunc("/api/backup", s.auth(s.handleBackup))
-	mux.HandleFunc("/api/restore/preflight", s.auth(s.handleRestorePreflight))
-	mux.HandleFunc("/api/restore/plan", s.auth(s.handleRestorePlan))
-	mux.HandleFunc("/api/restore/apply", s.auth(s.handleRestoreApply))
-	mux.HandleFunc("/api/remote/test", s.auth(s.handleRemoteTest))
-	mux.HandleFunc("/api/remote/upload", s.auth(s.handleRemoteUpload))
-	mux.HandleFunc("/api/remote/download", s.auth(s.handleRemoteDownload))
-	mux.HandleFunc("/api/remote/delete", s.auth(s.handleRemoteDelete))
+	mux.HandleFunc("/api/verify", s.auth(s.post(s.handleVerify)))
+	mux.HandleFunc("/api/backup", s.auth(s.post(s.handleBackup)))
+	mux.HandleFunc("/api/restore/preflight", s.auth(s.post(s.handleRestorePreflight)))
+	mux.HandleFunc("/api/restore/plan", s.auth(s.post(s.handleRestorePlan)))
+	mux.HandleFunc("/api/restore/apply", s.auth(s.post(s.handleRestoreApply)))
+	mux.HandleFunc("/api/remote/test", s.auth(s.post(s.handleRemoteTest)))
+	mux.HandleFunc("/api/remote/upload", s.auth(s.post(s.handleRemoteUpload)))
+	mux.HandleFunc("/api/remote/download", s.auth(s.post(s.handleRemoteDownload)))
+	mux.HandleFunc("/api/remote/delete", s.auth(s.post(s.handleRemoteDelete)))
 	mux.HandleFunc("/api/history", s.auth(s.handleHistory))
-	mux.HandleFunc("/api/rollback", s.auth(s.handleRollback))
-	mux.HandleFunc("/api/clean", s.auth(s.handleClean))
-	mux.HandleFunc("/api/config", s.auth(s.handleConfig))
-	mux.HandleFunc("/api/pathmap", s.auth(s.handlePathMap))
-	mux.HandleFunc("/api/presets", s.auth(s.handlePresets))
-	mux.HandleFunc("/api/presets/run", s.auth(s.handleRunPreset))
+	mux.HandleFunc("/api/rollback", s.auth(s.post(s.handleRollback)))
+	mux.HandleFunc("/api/clean", s.auth(s.post(s.handleClean)))
+	mux.HandleFunc("/api/config", s.auth(s.post(s.handleConfig)))
+	mux.HandleFunc("/api/pathmap", s.auth(s.post(s.handlePathMap)))
+	mux.HandleFunc("/api/presets", s.auth(s.post(s.handlePresets)))
+	mux.HandleFunc("/api/presets/run", s.auth(s.post(s.handleRunPreset)))
 	mux.HandleFunc("/api/fs/browse", s.auth(s.handleBrowse))
-	mux.HandleFunc("/api/fs/pick", s.auth(s.handlePickFolder))
-	mux.HandleFunc("/api/ui/switch-tui", s.auth(s.handleSwitchTUI))
-	mux.HandleFunc("/api/ui/quit", s.auth(s.handleQuit))
+	mux.HandleFunc("/api/fs/pick", s.auth(s.post(s.handlePickFolder)))
+	mux.HandleFunc("/api/ui/switch-tui", s.auth(s.post(s.handleSwitchTUI)))
+	mux.HandleFunc("/api/ui/quit", s.auth(s.post(s.handleQuit)))
 	mux.HandleFunc("/api/jobs/", s.auth(s.handleJobs))
 
 	return s.hostGuard(mux)
@@ -256,6 +256,16 @@ func (s *server) validCookie(r *http.Request) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) == 1
+}
+
+func (s *server) post(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, errors.New("POST required"))
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {

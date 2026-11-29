@@ -146,6 +146,9 @@ func DecryptFile(srcPath, dstPath, passphrase string) error {
 		}
 		ctLen := binary.BigEndian.Uint32(lenBuf[:4])
 		finalFlag := lenBuf[4]
+		if finalFlag != 0 && finalFlag != 1 {
+			return errors.New("corrupt encrypted chunk flag")
+		}
 		if ctLen > uint32(encChunkSize+aead.Overhead()+1024) {
 			return errors.New("corrupt encrypted chunk size")
 		}
@@ -166,6 +169,11 @@ func DecryptFile(srcPath, dstPath, passphrase string) error {
 		}
 		counter++
 		if finalFlag == 1 {
+			var trailing [1]byte
+			n, rerr := in.Read(trailing[:])
+			if n > 0 || (rerr != nil && rerr != io.EOF) {
+				return errors.New("unexpected trailing data after final encrypted chunk")
+			}
 			break
 		}
 	}

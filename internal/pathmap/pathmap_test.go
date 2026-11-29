@@ -150,3 +150,32 @@ func TestProtobufRewritesNestedURIs(t *testing.T) {
 		t.Fatalf("dummy mutated: %v %x", ch, got)
 	}
 }
+
+func TestProtobufMapEntriesRewritesOnlyMatchingID(t *testing.T) {
+	oldURI := "file:///home/david/Documents/office_works/seo"
+	newURI := "file:///home/david/Documents/office-target"
+	ws := pbFieldBytes(1, []byte(oldURI))
+	entry := func(id string) []byte {
+		rawSum := bytes.Join([][]byte{
+			pbFieldBytes(9, ws),
+			pbFieldBytes(17, pbFieldBytes(18, []byte("old-proj-id"))),
+		}, nil)
+		return pbFieldBytes(1, bytes.Join([][]byte{
+			pbFieldBytes(1, []byte(id)),
+			pbFieldBytes(2, rawSum),
+		}, nil))
+	}
+	cache := bytes.Join([][]byte{entry("id-target"), entry("id-other")}, nil)
+	rw := Relocate("/home/david/Documents/office_works/seo", "/home/david/Documents/office-target", "linux", Map{}.For("linux"))
+
+	out, changed := ProtobufMapEntries(cache, "linux", map[string]Rewrite{"id-target": rw}, map[string]string{"id-target": "new-proj-id"})
+	if !changed {
+		t.Fatal("expected changed=true")
+	}
+	if bytes.Count(out, []byte(newURI)) != 1 || bytes.Count(out, []byte(oldURI)) != 1 {
+		t.Fatalf("expected 1 rewritten and 1 untouched URI, got new=%d old=%d", bytes.Count(out, []byte(newURI)), bytes.Count(out, []byte(oldURI)))
+	}
+	if bytes.Count(out, []byte("new-proj-id")) != 1 || bytes.Count(out, []byte("old-proj-id")) != 1 {
+		t.Fatalf("expected 1 rewritten and 1 untouched projectId")
+	}
+}

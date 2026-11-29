@@ -52,6 +52,16 @@ func TestGUIServerAuthBootstrapAndSecretRedaction(t *testing.T) {
 		t.Fatalf("expected has_remote_password:true, got %s", body)
 	}
 
+	// Mutating endpoints must reject GET requests even with a valid session cookie.
+	req = httptest.NewRequest(http.MethodGet, "/api/ui/quit", nil)
+	req.Host = "127.0.0.1:8080"
+	req.AddCookie(&http.Cookie{Name: "sb_token", Value: s.token})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on GET /api/ui/quit, got %d", rec.Code)
+	}
+
 	// Switch to TUI endpoint sets switchTUI flag.
 	swBody, _ := json.Marshal(map[string]bool{"persist": false})
 	req = httptest.NewRequest(http.MethodPost, "/api/ui/switch-tui", bytes.NewReader(swBody))
