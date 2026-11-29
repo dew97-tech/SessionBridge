@@ -62,7 +62,24 @@ type LocalArchive struct {
 	FromSidecar bool              `json:"from_sidecar"`
 	Verified    bool              `json:"verified"`
 	VerifiedAt  *time.Time        `json:"verified_at,omitempty"`
+	OnVPS       bool              `json:"on_vps"`
+	RemoteName  string            `json:"remote_name,omitempty"`
 	Manifest    *archive.Manifest `json:"manifest"`
+}
+
+// DeleteArchiveRequest specifies a local archive to remove and optionally its VPC mirror.
+type DeleteArchiveRequest struct {
+	Path         string `json:"path"`
+	DeleteRemote bool   `json:"delete_remote,omitempty"`
+	RemoteName   string `json:"remote_name,omitempty"`
+}
+
+// DeleteArchiveResult summarizes what DeleteLocalArchive removed.
+type DeleteArchiveResult struct {
+	Path          string `json:"path"`
+	LocalDeleted  bool   `json:"local_deleted"`
+	RemoteDeleted bool   `json:"remote_deleted"`
+	RemoteName    string `json:"remote_name,omitempty"`
 }
 
 // BackupRequest specifies parameters for a backup run.
@@ -371,6 +388,114 @@ func (s *Service) ListLocalArchives(dest string) ([]LocalArchive, error) {
 		return out[i].Manifest.CreatedUTC.After(out[j].Manifest.CreatedUTC)
 	})
 	return out, nil
+}
+
+// AnnotateLocalArchivesWithVPS marks local archives that also have a matching
+// file in the configured HostTier VPC folder. Best-effort: if HostTier VPC is
+// unconfigured, unreachable, or slow, list is returned unchanged.
+func (s *Service) AnnotateLocalArchivesWithVPS(ctx context.Context, list []LocalArchive) []LocalArchive {
+	if len(list) == 0 || s.Config().Remote.Host == "" {
+		return list
+	}
+	subCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	rem, err := s.RemoteList(subCtx)
+	if err != nil {
+		return list
+	}
+	byBase := make(map[string]string, len(rem))
+	for _, r := range rem {
+		base := strings.TrimSuffix(r.Name, remote.EncryptedExt)
+		byBase[base] = r.Name
+	}
+	for i := range list {
+		if rName, ok := byBase[filepath.Base(list[i].Path)]; ok {
+			list[i].OnVPS = true
+			list[i].RemoteName = rName
+		}
+	}
+	return list
+}
+
+// DeleteLocalArchive removes a local backup archive (and its manifest sidecar)
+// within the configured archive folder, and optionally deletes the matching copy
+// on HostTier VPC.
+func (s *Service) DeleteLocalArchive(ctx context.Context, req DeleteArchiveRequest) (*DeleteArchiveResult, error) {
+	if strings.TrimSpace(req.Path) == "" {
+		return nil, errors.New("archive path is required")
+	}
+	cfg := s.Config()
+	absPath, err := filepath.Abs(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(absPath, archive.Ext) {
+		return nil, fmt.Errorf("refusing to remove non-archive path %q", filepath.Base(absPath))
+	}
+	if !isInsideRoot(cfg.Dest, absPath) {
+		return nil, fmt.Errorf("archive path %q is outside configured destination", absPath)
+	}
+	if _, err := os.Stat(absPath); err != nil {
+		return nil, err
+	}
+	if err := os.Remove(absPath); err != nil {
+		return nil, err
+	}
+	_ = removeGraceful(archive.SidecarPath(absPath))
+
+	s.mu.Lock()
+	if s.state.VerifiedArchives != nil {
+		delete(s.state.VerifiedArchives, req.Path)
+		delete(s.state.VerifiedArchives, absPath)
+		_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
+	}
+	s.mu.Unlock()
+
+	res := &DeleteArchiveResult{
+		Path:         absPath,
+		LocalDeleted: true,
+	}
+
+	if req.DeleteRemote {
+		base := filepath.Base(absPath)
+		targetRemote := strings.TrimSpace(req.RemoteName)
+		if targetRemote != "" {
+			if targetRemote != base && targetRemote != base+remote.EncryptedExt {
+				return res, fmt.Errorf("remote name %q does not match archive %q", targetRemote, base)
+			}
+		} else if rem, rerr := s.RemoteList(ctx); rerr == nil {
+			for _, r := range rem {
+				if r.Name == base || r.Name == base+remote.EncryptedExt {
+					targetRemote = r.Name
+					break
+				}
+			}
+		}
+		if targetRemote != "" {
+			if derr := s.RemoteDelete(ctx, targetRemote); derr != nil {
+				s.appendHistory(config.HistoryEntry{
+					Kind:    "delete-archive",
+					OS:      runtime.GOOS,
+					Archive: absPath,
+					Remote:  targetRemote,
+					Status:  "error",
+					Error:   derr.Error(),
+				})
+				return res, fmt.Errorf("local archive removed, but HostTier VPC delete failed: %w", derr)
+			}
+			res.RemoteDeleted = true
+			res.RemoteName = targetRemote
+		}
+	}
+
+	s.appendHistory(config.HistoryEntry{
+		Kind:    "delete-archive",
+		OS:      runtime.GOOS,
+		Archive: absPath,
+		Remote:  res.RemoteName,
+		Status:  "ok",
+	})
+	return res, nil
 }
 
 // VerifyArchive checks SHA-256 checksums of every file in archPath and records result in state & history.
@@ -737,6 +862,11 @@ func (s *Service) CleanLeftovers(olderThan time.Duration, yes bool) (*restore.Cl
 // History returns recent entries from history.jsonl (newest first).
 func (s *Service) History(limit int) ([]config.HistoryEntry, error) {
 	return config.ReadHistory(config.HistoryPath(s.cfgPath), limit)
+}
+
+// ClearHistory truncates history.jsonl while preserving all backups, sessions, and rollback journals.
+func (s *Service) ClearHistory() error {
+	return config.ClearHistory(config.HistoryPath(s.cfgPath))
 }
 
 // RunPreset executes a named backup preset from config.json.

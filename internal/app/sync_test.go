@@ -239,3 +239,134 @@ func TestSyncPathMapAndPushPullSync(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestAnnotateDeleteArchiveAndScopedSync(t *testing.T) {
+	remoteRoot := t.TempDir()
+	remoteShared := filepath.ToSlash(filepath.Join(remoteRoot, "SessionBridge"))
+	if err := os.MkdirAll(remoteShared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	host, port := startTestSFTP(t, remoteRoot, "deploy", "pw")
+
+	root := t.TempDir()
+	homeDir, xdgDir := filepath.Join(root, "home"), filepath.Join(root, "xdg")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+
+	claudeProj := filepath.Join(homeDir, ".claude", "projects", "-tmp-proj")
+	if err := os.MkdirAll(claudeProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"sess1", "sess2"} {
+		body := fmt.Sprintf(`{"type":"user","timestamp":"2026-11-29T10:00:00Z","cwd":"/tmp/proj","message":{"role":"user","content":"hello %s"}}`+"\n", id)
+		if err := os.WriteFile(filepath.Join(claudeProj, id+".jsonl"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc, err := New(filepath.Join(xdgDir, "sessionbridge", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.procsLister = func() ([]proc.Process, error) { return nil, nil }
+	cfg := svc.Config()
+	cfg.Dest = filepath.Join(homeDir, "backups")
+	cfg.Remote = config.RemoteConfig{
+		Enabled:   true,
+		Provider:  "HOSTTIER",
+		Protocol:  "sftp",
+		Host:      host,
+		Port:      port,
+		User:      "deploy",
+		Auth:      "password",
+		RemoteDir: remoteShared,
+	}
+	if err := svc.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	pw := "pw"
+	if err := svc.UpdateSecrets(&pw, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+
+	// Scoped sync pushing only sess1.
+	res, err := svc.RunSync(ctx, SyncRequest{Pull: false, Push: true, Sessions: []string{"claude-code:sess1"}}, nil)
+	if err != nil {
+		t.Fatalf("scoped RunSync failed: %v", err)
+	}
+	if !res.Pushed || res.PushedSessions != 1 {
+		t.Fatalf("expected 1 pushed session, got %+v", res)
+	}
+
+	// Second backup local-only (not uploaded to VPS).
+	verify := false
+	localOnlySum, err := svc.RunBackup(ctx, BackupRequest{
+		Sessions: []string{"claude-code:sess2"},
+		Label:    "localonly",
+		Verify:   &verify,
+		Upload:   false,
+	}, nil)
+	if err != nil {
+		t.Fatalf("local backup failed: %v", err)
+	}
+
+	list, err := svc.ListLocalArchives("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list = svc.AnnotateLocalArchivesWithVPS(ctx, list)
+	if len(list) != 2 {
+		t.Fatalf("expected 2 local archives, got %d", len(list))
+	}
+
+	var syncedArch, localArch LocalArchive
+	for _, a := range list {
+		if a.Path == localOnlySum.ArchivePath {
+			localArch = a
+		} else {
+			syncedArch = a
+		}
+	}
+	if !syncedArch.OnVPS || syncedArch.RemoteName == "" {
+		t.Fatalf("expected synced archive annotated OnVPS=true, got %+v", syncedArch)
+	}
+	if localArch.OnVPS || localArch.RemoteName != "" {
+		t.Fatalf("expected local-only archive OnVPS=false, got %+v", localArch)
+	}
+
+	// Reject path outside cfg.Dest.
+	outside := filepath.Join(homeDir, "escape.tar.zst")
+	_ = os.WriteFile(outside, []byte("x"), 0o600)
+	if _, err := svc.DeleteLocalArchive(ctx, DeleteArchiveRequest{Path: outside}); err == nil {
+		t.Fatal("expected error deleting archive outside dest")
+	}
+
+	// Delete local-only archive.
+	dres1, err := svc.DeleteLocalArchive(ctx, DeleteArchiveRequest{Path: localArch.Path, DeleteRemote: false})
+	if err != nil || !dres1.LocalDeleted || dres1.RemoteDeleted {
+		t.Fatalf("local delete failed: %+v %v", dres1, err)
+	}
+	if _, err := os.Stat(localArch.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected local archive removed, stat err=%v", err)
+	}
+
+	// Delete synced archive + VPS copy.
+	dres2, err := svc.DeleteLocalArchive(ctx, DeleteArchiveRequest{
+		Path:         syncedArch.Path,
+		DeleteRemote: true,
+		RemoteName:   syncedArch.RemoteName,
+	})
+	if err != nil || !dres2.LocalDeleted || !dres2.RemoteDeleted {
+		t.Fatalf("local+remote delete failed: %+v %v", dres2, err)
+	}
+	remAfter, err := svc.RemoteList(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remAfter) != 0 {
+		t.Fatalf("expected VPS copy removed, still found %+v", remAfter)
+	}
+}

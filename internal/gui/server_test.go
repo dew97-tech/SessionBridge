@@ -53,7 +53,14 @@ func TestGUIServerAuthBootstrapAndSecretRedaction(t *testing.T) {
 	}
 
 	// Mutating endpoints must reject GET requests even with a valid session cookie.
-	for _, route := range []string{"/api/ui/quit", "/api/sync/run", "/api/pathmap/sync", "/api/remote/rename-dir"} {
+	for _, route := range []string{
+		"/api/ui/quit",
+		"/api/sync/run",
+		"/api/pathmap/sync",
+		"/api/remote/rename-dir",
+		"/api/archives/delete",
+		"/api/history/clear",
+	} {
 		req = httptest.NewRequest(http.MethodGet, route, nil)
 		req.Host = "127.0.0.1:8080"
 		req.AddCookie(&http.Cookie{Name: "sb_token", Value: s.token})
@@ -62,6 +69,26 @@ func TestGUIServerAuthBootstrapAndSecretRedaction(t *testing.T) {
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("expected 405 on GET %s, got %d", route, rec.Code)
 		}
+	}
+
+	// POST /api/history/clear succeeds cleanly even when history.jsonl does not yet exist.
+	req = httptest.NewRequest(http.MethodPost, "/api/history/clear", strings.NewReader(`{}`))
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("X-SB-Token", s.token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST /api/history/clear, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// POST /api/archives/delete rejects empty or outside-dest paths cleanly.
+	req = httptest.NewRequest(http.MethodPost, "/api/archives/delete", strings.NewReader(`{"path":"/etc/passwd"}`))
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("X-SB-Token", s.token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting invalid archive delete path, got %d (%s)", rec.Code, rec.Body.String())
 	}
 
 	// GET /api/sync/status and /api/autosync respond cleanly with token.

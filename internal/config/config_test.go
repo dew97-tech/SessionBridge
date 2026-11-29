@@ -68,6 +68,16 @@ func TestConfigSecretsStateHistoryRoundTrip(t *testing.T) {
 	if err != nil || len(hist) != 2 || hist[0].Kind != "restore" || hist[1].Kind != "backup" {
 		t.Fatalf("history roundtrip failed: %+v %v", hist, err)
 	}
+	if err := ClearHistory(hPath); err != nil {
+		t.Fatalf("ClearHistory failed: %v", err)
+	}
+	if err := ClearHistory(hPath); err != nil {
+		t.Fatalf("ClearHistory idempotent call failed: %v", err)
+	}
+	hist, err = ReadHistory(hPath, 10)
+	if err != nil || len(hist) != 0 {
+		t.Fatalf("expected empty history after clear, got: %+v %v", hist, err)
+	}
 }
 
 func TestAcquireLock(t *testing.T) {
