@@ -23,33 +23,41 @@
         </svg>
         <div class="brand-meta">
           <span class="brand-title">SessionBridge</span>
-          <span id="osBadge" class="os-pill">
+          <span class="topbar-sep" aria-hidden="true"></span>
+          <span id="osBadge" class="os-meta">
             <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/>
               <path d="M5.5 13.5h5M8 11v2.5"/>
             </svg>
-            <span id="osBadgeText" class="os-pill-text">Detecting system…</span>
+            <span id="osBadgeText" class="os-meta-text">Detecting system…</span>
           </span>
         </div>
       </div>
 
       <div class="topbar-right">
-        <button id="updateBtn" class="btn btn-primary hidden" type="button">
+        <button id="updateBtn" class="btn btn-primary btn-sm hidden" type="button">
           <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13.5h10"/></svg>
           <span>Update &amp; relaunch</span>
         </button>
-        <div id="procBadge" class="status-chip status-ok" role="status" aria-live="polite">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span id="procBadgeText">Checking apps…</span>
+        <div id="procBadgeWrap" class="proc-wrap">
+          <button id="procBadge" class="status-chip status-ok" type="button" aria-expanded="false" aria-controls="procPopover">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="procBadgeText" role="status" aria-live="polite">Checking apps…</span>
+            <svg class="ico ico-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.2L8 9.7l3.5-3.5"/></svg>
+          </button>
+          <div id="procPopover" class="proc-popover hidden" role="region" aria-label="Running applications"></div>
         </div>
-        <button id="themeBtn" class="btn btn-ghost" type="button" title="Toggle light/dark theme" aria-label="Toggle light or dark theme" aria-pressed="false">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="8" cy="8" r="3.2"/>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <button id="themeBtn" class="btn btn-ghost btn-icon-only theme-toggle" type="button" title="Switch to light theme" aria-label="Switch to light theme" aria-pressed="false">
+          <svg class="ico ico-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="3.1"/>
             <path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9"/>
           </svg>
-          <span>Theme</span>
+          <svg class="ico ico-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.3 9.7A5.4 5.4 0 016.3 2.7a5.5 5.5 0 107 7z"/>
+          </svg>
         </button>
-        <button id="switchTuiBtn" class="btn btn-secondary" type="button" title="Switch to Bubble Tea Terminal UI">
+        <button id="switchTuiBtn" class="btn btn-ghost btn-sm" type="button" title="Switch to Bubble Tea Terminal UI">
           <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
             <path d="M4.5 6.2L6.8 8l-2.3 1.8M8.5 9.8h3"/>
@@ -254,7 +262,7 @@
                 <button id="refreshArchivesBtn" class="btn btn-ghost" type="button">Refresh</button>
               </div>
             </div>
-            <div id="archivesList" class="panel table-panel"></div>
+            <div id="archivesList" class="panel archive-list-panel"></div>
           </div>
 
           <div id="restoreStepSessions" class="restore-step hidden">
