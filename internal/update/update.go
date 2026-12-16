@@ -152,6 +152,11 @@ func checkGit(ctx context.Context, st *Status) error {
 		st.Blocked = "Git is not installed, so SessionBridge cannot update from its source folder."
 		return nil
 	}
+	// Only ever build code from the official repo, however the folder was found (exe dir, cwd, -X).
+	if origin, _ := git(ctx, st.Dir, "remote", "get-url", "origin"); !officialOrigin(origin) {
+		st.Blocked = fmt.Sprintf("The folder %s is not a copy of github.com/%s (its origin is %q), so SessionBridge will not build it.", st.Dir, repo, origin)
+		return nil
+	}
 	if _, err := git(ctx, st.Dir, "fetch", "--quiet", "origin", "main"); err != nil {
 		return fmt.Errorf("could not reach GitHub: %w", err)
 	}
@@ -166,6 +171,18 @@ func checkGit(ctx context.Context, st *Status) error {
 	}
 	st.Blocked = gitBlocker(ctx, st.Dir)
 	return nil
+}
+
+// officialOrigin accepts the https and ssh forms of the official repository URL.
+func officialOrigin(u string) bool {
+	u = strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(u), "/"), ".git"))
+	want := strings.ToLower(repo)
+	for _, p := range []string{"https://github.com/", "ssh://git@github.com/", "git@github.com:"} {
+		if u == p+want {
+			return true
+		}
+	}
+	return false
 }
 
 // gitBlocker explains, in plain words, anything that would make pulling main unsafe.

@@ -71,3 +71,16 @@ func TestGitBlockerExplainsDirtyAndBranch(t *testing.T) {
 		t.Fatalf("branch: %q", b)
 	}
 }
+
+func TestOfficialOrigin(t *testing.T) {
+	for _, ok := range []string{"https://github.com/dew97-tech/SessionBridge.git", "git@github.com:dew97-tech/SessionBridge.git", "ssh://git@github.com/dew97-tech/sessionbridge", "https://github.com/dew97-tech/SessionBridge/"} {
+		if !officialOrigin(ok) {
+			t.Errorf("rejected %q", ok)
+		}
+	}
+	for _, bad := range []string{"", "https://github.com/evil/SessionBridge.git", "https://github.com/dew97-tech/SessionBridge.evil", "https://evil.com/github.com/dew97-tech/SessionBridge"} {
+		if officialOrigin(bad) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
