@@ -46,6 +46,7 @@ type Session struct {
 	Updated      time.Time
 	Size         int64
 	Format       string // jsonl, db, pb, memory, json
+	NoiseReason  string `json:"NoiseReason,omitempty"` // "", "empty", "sidechain", "temp-workspace", "probe"
 	Files        []File
 	SummaryRow   sqlitesnap.Row // Antigravity index row, restored with the conversation
 }
@@ -166,9 +167,6 @@ func claudeCode(overrides map[string]string, wantCC, wantCD bool) ([]Session, er
 					info := scanTranscript(full)
 					s.ProjectPath = info.cwd
 					s.MessageCount = info.msgCount
-					if s.MessageCount == 0 {
-						s.MessageCount = info.lineCount
-					}
 					if t, ok := tabs[id]; ok {
 						s.Files = append(s.Files, t.file)
 						matchedTabFiles[t.file.Abs] = true
@@ -180,6 +178,7 @@ func claudeCode(overrides map[string]string, wantCC, wantCD bool) ([]Session, er
 						}
 					}
 					s.Title = firstNonEmpty(info.title, info.aiTitle, info.lastPrompt, info.firstUser, "(untitled "+short(id)+")")
+					s.NoiseReason = ClassifyNoise("claude-code", s.Title, "", s.ProjectPath, s.MessageCount, info.isSidechain)
 					if s.ProjectPath != "" && projectPath == "" {
 						projectPath = s.ProjectPath
 					}
@@ -205,6 +204,10 @@ func claudeCode(overrides map[string]string, wantCC, wantCD bool) ([]Session, er
 						out[i].ProjectPath = projectPath
 					}
 					out[i].Project = lastSegment(out[i].ProjectPath)
+					if out[i].NoiseReason == "" {
+						isSidechain := false
+						out[i].NoiseReason = ClassifyNoise(out[i].Profile, out[i].Title, out[i].Project, out[i].ProjectPath, out[i].MessageCount, isSidechain)
+					}
 				}
 			}
 		}
@@ -251,6 +254,7 @@ func claudeCode(overrides map[string]string, wantCC, wantCD bool) ([]Session, er
 type transcriptInfo struct {
 	cwd, title, aiTitle, lastPrompt, firstUser string
 	msgCount, lineCount                        int
+	isSidechain                                bool
 }
 
 // scanTranscript reads only the lines that can carry a title, cwd, or message type.
@@ -280,6 +284,9 @@ func scanTranscript(path string) transcriptInfo {
 
 func (ti *transcriptInfo) consider(line []byte) {
 	has := func(s string) bool { return bytes.Contains(line, []byte(s)) }
+	if !ti.isSidechain && (has(`"isSidechain":true`) || has(`"isSidechain": true`)) {
+		ti.isSidechain = true
+	}
 	if has(`"type":"user"`) || has(`"type": "user"`) || has(`"type":"assistant"`) || has(`"type": "assistant"`) {
 		ti.msgCount++
 	}
@@ -425,6 +432,7 @@ func antigravity(p profile.Profile, overrides map[string]string, live bool) ([]S
 		if s.Project == "" {
 			s.Project = "(no workspace)"
 		}
+		s.NoiseReason = ClassifyNoise(s.Profile, s.Title, s.Project, s.ProjectPath, s.MessageCount, false)
 		s.Size = sizeOf(s.Files)
 		out = append(out, s)
 	}
@@ -554,6 +562,54 @@ func firstNonEmpty(v ...string) string {
 		}
 	}
 	return ""
+}
+
+// ClassifyNoise flags auxiliary, empty, subagent, or automated-probe sessions so backups can skip them safely.
+// Passing msgCount < 0 indicates message count is unknown (e.g. legacy archive manifests).
+func ClassifyNoise(profile, title, project, projectPath string, msgCount int, isSidechain bool) string {
+	if isSidechain {
+		return "sidechain"
+	}
+	if isTempOrObserverProject(project, projectPath) {
+		return "temp-workspace"
+	}
+	if isProbePrompt(title, msgCount) {
+		return "probe"
+	}
+	t := strings.TrimSpace(title)
+	if (msgCount == 0 || msgCount < 0) && (t == "" || strings.HasPrefix(t, "(untitled ")) {
+		return "empty"
+	}
+	return ""
+}
+
+func isTempOrObserverProject(project, projectPath string) bool {
+	proj := strings.ToLower(strings.TrimSpace(project))
+	if proj == "" && projectPath != "" {
+		proj = strings.ToLower(strings.TrimSpace(lastSegment(projectPath)))
+	}
+	if proj == "observer-sessions" || strings.HasPrefix(proj, "scratch-") || proj == "tmp" || proj == "temp" {
+		return true
+	}
+	norm := strings.ToLower(strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(projectPath), `\`, "/"), "/"))
+	switch norm {
+	case "/tmp", "/var/tmp", "/private/tmp":
+		return true
+	}
+	return false
+}
+
+func isProbePrompt(title string, msgCount int) bool {
+	norm := strings.ToLower(strings.TrimSpace(title))
+	norm = strings.TrimRight(norm, ".!?")
+	switch norm {
+	case "reply with exactly ok",
+		"read readme.md and reply with its first line only":
+		return true
+	case "say ok", "respond with ok", "ping":
+		return msgCount <= 4
+	}
+	return false
 }
 
 func fileExists(p string) bool { st, err := os.Stat(p); return err == nil && !st.IsDir() }

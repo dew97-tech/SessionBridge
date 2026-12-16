@@ -14,7 +14,18 @@ const ICO = {
   cloud: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5h7.2a2.8 2.8 0 00.4-5.57A4.2 4.2 0 004 6.2a3.1 3.1 0 00.5 6.3z"/></svg>',
   history: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 101.4-3.7M2.5 2.8v2.7h2.7M8 5v3.2l2.1 1.2"/></svg>',
   sliders: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="var(--surface)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--surface)"/><circle cx="6.5" cy="11.5" r="1.4" fill="var(--surface)"/></svg>',
+  refresh: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>',
+  shieldCheck: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l5 2v4.1c0 3.3-2.1 5.6-5 6.5-2.9-.9-5-3.2-5-6.5V3.8l5-2z"/><path d="M5.6 8.2l1.7 1.7 3.2-3.4"/></svg>',
+  clean: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>',
+  download: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.8 7.3L8 10.5l3.2-3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/></svg>',
 };
+
+function setBtnLabel(btn, text) {
+  if (!btn) return;
+  const lbl = btn.querySelector('.btn-label');
+  if (lbl) lbl.textContent = text;
+  else btn.textContent = text;
+}
 
 const state = {
   os: null,
@@ -28,6 +39,7 @@ const state = {
   backupSelected: new Set(),
   backupOpen: new Set(),
   backupFilterApp: '',
+  backupShowNoise: false,
   restoreSource: 'local',
   localArchives: [],
   remoteArchives: [],
@@ -406,6 +418,7 @@ function showModal(title, html, buttons, opts = {}) {
   document.getElementById('modalBody').innerHTML = html;
   const card = document.getElementById('modalCard');
   card.classList.toggle('modal-danger', !!opts.danger);
+  card.classList.toggle('modal-wide', !!opts.wide);
   card.classList.remove('modal-escalate');
   if (opts.escalate && !prefersReducedMotion()) {
     void card.offsetWidth;
@@ -445,7 +458,7 @@ function closeModal() {
   const backdrop = document.getElementById('modalBackdrop');
   backdrop.classList.add('hidden');
   const card = document.getElementById('modalCard');
-  card.classList.remove('modal-danger', 'modal-escalate');
+  card.classList.remove('modal-danger', 'modal-escalate', 'modal-wide');
   if (lastModalTrigger && lastModalTrigger.isConnected && typeof lastModalTrigger.focus === 'function') {
     lastModalTrigger.focus();
   }
@@ -886,6 +899,12 @@ function buildSessionRowElement(it, selectedSet, dom, withDelete) {
   titleSpan.className = 'sess-title';
   titleSpan.textContent = `${it.Title}${it.Format === 'pb' ? ' (.pb)' : ''}`;
   mainLbl.append(chk, titleSpan);
+  if (withDelete && it.NoiseReason) {
+    const nTag = document.createElement('span');
+    nTag.className = 'tag tag-noise';
+    nTag.textContent = noiseLabel(it.NoiseReason);
+    mainLbl.append(nTag);
+  }
 
   const meta = document.createElement('div');
   meta.className = 'sess-meta';
@@ -953,12 +972,58 @@ function syncItemRowInPlace(key, dom, selectedSet) {
   if (delBtn) delBtn.classList.toggle('is-selected', isSel);
 }
 
+function noiseLabel(reason) {
+  return ({
+    'empty': 'Empty',
+    'sidechain': 'Subagent',
+    'temp-workspace': 'Temp folder',
+    'probe': 'Probe',
+  })[reason] || '';
+}
+
+function classifyArchiveSessionNoise(s) {
+  if (!s) return '';
+  if (s.noise_reason) return s.noise_reason;
+  const proj = String(s.project || pathBaseName(s.project_path) || '').trim().toLowerCase();
+  const normPath = String(s.project_path || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  if (
+    proj === 'observer-sessions' ||
+    proj.startsWith('scratch-') ||
+    proj === 'tmp' ||
+    proj === 'temp' ||
+    normPath === '/tmp' ||
+    normPath === '/var/tmp' ||
+    normPath === '/private/tmp'
+  ) {
+    return 'temp-workspace';
+  }
+  const titleNorm = String(s.title || '').trim().toLowerCase().replace(/[.!?]+$/, '');
+  if (
+    titleNorm === 'reply with exactly ok' ||
+    titleNorm === 'read readme.md and reply with its first line only' ||
+    titleNorm === 'say ok' ||
+    titleNorm === 'respond with ok' ||
+    titleNorm === 'ping'
+  ) {
+    return 'probe';
+  }
+  const rawTitle = String(s.title || '').trim();
+  if (!rawTitle || rawTitle.startsWith('(untitled ')) {
+    return 'empty';
+  }
+  return '';
+}
+
 function renderBackupTree() {
   const wrap = document.getElementById('backupTreeWrap');
   const whole = document.getElementById('backupWholeProfiles').checked;
+  const skipNoiseEl = document.getElementById('backupSkipNoise');
+  const skipNoise = skipNoiseEl ? skipNoiseEl.checked : true;
+  const noiseToggleBtn = document.getElementById('backupNoiseToggleBtn');
   resetTreeDomIndex(backupDom);
 
   if (whole) {
+    if (noiseToggleBtn) noiseToggleBtn.classList.add('hidden');
     currentBackupGroups = [];
     wrap.innerHTML = state.profiles.map(p => `<div class="group-row">
       <span class="${appClass(p.name)}">${esc(appPretty(p.name))}</span>
@@ -968,9 +1033,22 @@ function renderBackupTree() {
     return;
   }
 
+  const noiseTotal = state.backupSessions.filter(s => !!s.NoiseReason).length;
+  if (noiseToggleBtn) {
+    if (noiseTotal > 0 && skipNoise) {
+      noiseToggleBtn.classList.remove('hidden');
+      setBtnLabel(noiseToggleBtn, state.backupShowNoise ? `Hide ${noiseTotal} noise` : `Show ${noiseTotal} noise`);
+    } else {
+      noiseToggleBtn.classList.add('hidden');
+    }
+  }
+
   const searchQ = document.getElementById('backupSearch').value;
   const sortMode = document.getElementById('backupSort').value;
-  const groups = groupSessions(state.backupSessions, state.backupFilterApp, searchQ, sortMode);
+  const pool = (skipNoise && !state.backupShowNoise)
+    ? state.backupSessions.filter(s => !s.NoiseReason)
+    : state.backupSessions;
+  const groups = groupSessions(pool, state.backupFilterApp, searchQ, sortMode);
   currentBackupGroups = groups;
 
   if (!groups.length) {
@@ -1150,7 +1228,7 @@ function syncBackupSelectionUI() {
     delBtn.tabIndex = -1;
     delBtn.setAttribute('aria-hidden', 'true');
     selAllBtn.disabled = true;
-    runBtn.textContent = uploadVPC ? 'Back Up All & Upload' : 'Back Up All Profiles';
+    setBtnLabel(runBtn, uploadVPC ? 'Back Up All & Upload' : 'Back Up All Profiles');
     return;
   }
 
@@ -1167,19 +1245,18 @@ function syncBackupSelectionUI() {
 
   if (count === 0) {
     meter.innerHTML = '<span class="meter-primary">0 sessions selected</span><span class="meter-detail">Select sessions above to back up or permanently delete</span>';
-    runBtn.textContent = uploadVPC ? 'Back Up & Upload' : 'Create Backup Archive';
+    setBtnLabel(runBtn, uploadVPC ? 'Back Up & Upload' : 'Create Backup Archive');
   } else {
     const breakdown = Array.from(byTool.entries())
       .map(([prof, n]) => `${n} ${appPretty(prof)}`)
       .join(' · ');
     const destNote = uploadVPC && remDir ? ` · saves locally + uploads to ${remDir}` : '';
     meter.innerHTML = `<span class="meter-primary"><strong>${count}</strong> ${count === 1 ? 'session' : 'sessions'} selected · ${fmtSize(bytes)}</span><span class="meter-breakdown">${esc(breakdown + destNote)}</span>`;
-    runBtn.textContent = uploadVPC ? `Back Up & Upload (${count})` : `Back Up Locally (${count})`;
+    setBtnLabel(runBtn, uploadVPC ? `Back Up & Upload (${count})` : `Back Up Locally (${count})`);
   }
 
   const showDel = count >= 1;
-  const delLbl = delBtn.querySelector('.btn-label');
-  if (delLbl) delLbl.textContent = `Delete Selected (${count})`;
+  setBtnLabel(delBtn, `Delete Selected (${count})`);
   delSlot.classList.toggle('is-visible', showDel);
   delBtn.disabled = !showDel;
   delBtn.tabIndex = showDel ? 0 : -1;
@@ -1187,10 +1264,23 @@ function syncBackupSelectionUI() {
 
   const visibleKeys = currentBackupGroups.flatMap(g => g.items.map(i => i.Key));
   const allVisibleSel = visibleKeys.length > 0 && visibleKeys.every(k => state.backupSelected.has(k));
-  selAllBtn.textContent = allVisibleSel ? 'Deselect All' : 'Select All';
+  setBtnLabel(selAllBtn, allVisibleSel ? 'Deselect All' : 'Select All');
 }
 
 document.getElementById('backupWholeProfiles').onchange = renderBackupTree;
+document.getElementById('backupSkipNoise').onchange = () => {
+  const skip = document.getElementById('backupSkipNoise').checked;
+  if (skip) {
+    for (const s of state.backupSessions) {
+      if (s.NoiseReason) state.backupSelected.delete(s.Key);
+    }
+  }
+  renderBackupTree();
+};
+document.getElementById('backupNoiseToggleBtn').onclick = () => {
+  state.backupShowNoise = !state.backupShowNoise;
+  renderBackupTree();
+};
 document.getElementById('backupUploadVPC').onchange = syncBackupSelectionUI;
 document.getElementById('backupSearch').addEventListener('input', rafDebounce(renderBackupTree));
 document.getElementById('backupSort').onchange = renderBackupTree;
@@ -1198,7 +1288,11 @@ document.getElementById('backupRescanBtn').onclick = loadBackupSessions;
 document.getElementById('browseBackupDestBtn').onclick = () => pickFolder(document.getElementById('backupDestInput').value, p => { document.getElementById('backupDestInput').value = p; });
 
 document.getElementById('backupSelectAllBtn').onclick = () => {
-  const allKeys = currentBackupGroups.flatMap(g => g.items.map(i => i.Key));
+  const skipNoise = document.getElementById('backupSkipNoise').checked;
+  const allKeys = currentBackupGroups
+    .flatMap(g => g.items)
+    .filter(i => !skipNoise || !i.NoiseReason)
+    .map(i => i.Key);
   if (!allKeys.length) return;
   const allSelected = allKeys.every(k => state.backupSelected.has(k));
   for (const k of allKeys) {
@@ -1439,7 +1533,10 @@ function renderArchivePreviewHTML(archKey, mf, isRemote) {
     </div>
     <div class="archive-drawer-foot">
       <span class="archive-drawer-summary muted num">Device: <strong>${esc(host)}</strong> · ${esc(os + arch)} · ${parts.projectCount} ${parts.projectCount === 1 ? 'project' : 'projects'} · ${parts.chatCount} ${parts.chatCount === 1 ? 'chat' : 'chats'}</span>
-      <button class="btn btn-sm btn-secondary drawer-open-btn" type="button"><span>${isRemote ? 'Download & Open' : 'Open for Restore'}</span>${ICO.arrowRight}</button>
+      <div class="drawer-foot-actions">
+        <button class="btn btn-sm btn-ghost drawer-clean-btn" type="button">${ICO.clean}<span>Clean…</span></button>
+        <button class="btn btn-sm btn-secondary drawer-open-btn" type="button"><span>${isRemote ? 'Download & Open' : 'Open for Restore'}</span>${ICO.arrowRight}</button>
+      </div>
     </div>`;
 }
 
@@ -1514,6 +1611,14 @@ function wireArchiveExpandRows(wrap) {
       });
     }
 
+    const drawerCleanBtn = itemEl.querySelector('.drawer-clean-btn');
+    if (drawerCleanBtn) {
+      drawerCleanBtn.addEventListener('click', () => {
+        const rowClean = itemEl.querySelector('.clean-loc-btn, .clean-rem-btn');
+        if (rowClean) rowClean.click();
+      });
+    }
+
     const drawerOpenBtn = itemEl.querySelector('.drawer-open-btn');
     if (drawerOpenBtn) {
       drawerOpenBtn.addEventListener('click', () => {
@@ -1522,6 +1627,204 @@ function wireArchiveExpandRows(wrap) {
       });
     }
   });
+}
+
+function openCleanArchiveModal(arch, isRemote) {
+  const mf = arch && arch.manifest;
+  if (!mf || !mf.sessions || !mf.sessions.length) {
+    notify('This archive has no selectable sessions to clean.', 'err');
+    return;
+  }
+  const items = mf.sessions.map(s => ({
+    s,
+    reason: classifyArchiveSessionNoise(s),
+    proj: s.project || pathBaseName(s.project_path) || 'Workspace / Global',
+  }));
+  const removeSet = new Set(items.filter(x => x.reason).map(x => x.s.key));
+  const countsByReason = { empty: 0, 'temp-workspace': 0, probe: 0, sidechain: 0 };
+  for (const x of items) {
+    if (x.reason && countsByReason[x.reason] !== undefined) countsByReason[x.reason] += 1;
+  }
+  const totalNoise = items.filter(x => !!x.reason).length;
+  const canReplaceRemote = !!(isRemote || arch.on_vps || (state.config && state.config.remote && state.config.remote.enabled));
+  let filterMode = totalNoise > 0 ? 'flagged' : 'all';
+  let query = '';
+
+  const categoryDefs = [
+    ['empty', 'Empty'],
+    ['temp-workspace', 'Temp folder'],
+    ['probe', 'Probe'],
+    ['sidechain', 'Subagent'],
+  ].filter(([k]) => countsByReason[k] > 0);
+
+  const chipHTML = [
+    totalNoise > 0 ? `<button class="btn btn-sm btn-secondary clean-chip" type="button" data-chip="all-noise">Flagged noise (${totalNoise})</button>` : '',
+    ...categoryDefs.map(([k, lbl]) => `<button class="btn btn-sm btn-ghost clean-chip" type="button" data-chip="${k}">${lbl} (${countsByReason[k]})</button>`),
+    `<button class="btn btn-sm btn-ghost clean-chip" type="button" data-chip="clear">Clear</button>`,
+  ].filter(Boolean).join('');
+
+  const remoteCheckHTML = canReplaceRemote ? `
+    <label class="check-inline clean-remote-opt">
+      <input type="checkbox" id="cleanReplaceRemoteChk" checked>
+      <span>Re-upload cleaned archive to your server (replaces <code>${esc(isRemote ? arch.name : (arch.remote_name || arch.name))}</code>)</span>
+    </label>` : '';
+
+  const bodyHTML = `
+    <div class="clean-impact-strip num">
+      <div class="stat-pair"><strong id="cleanRemCount">0</strong><span class="muted">removing</span></div>
+      <div class="stat-pair"><strong id="cleanKeepCount">0</strong><span class="muted">keeping</span></div>
+      <div class="stat-pair"><strong id="cleanSaveBytes">0 B</strong><span class="muted">session data dropped</span></div>
+    </div>
+    <div class="clean-chips" role="group" aria-label="Quick select noise categories">${chipHTML}</div>
+    <div class="clean-filter-bar">
+      <div class="seg-group" id="cleanFilterTabs" role="tablist" aria-label="Filter sessions">
+        <button class="seg-btn${filterMode === 'all' ? ' active' : ''}" type="button" data-mode="all">All (${items.length})</button>
+        <button class="seg-btn${filterMode === 'flagged' ? ' active' : ''}" type="button" data-mode="flagged">Flagged (${totalNoise})</button>
+        <button class="seg-btn" type="button" data-mode="removing">Removing</button>
+      </div>
+      <input id="cleanSearchInput" type="search" placeholder="Filter chats or projects…" aria-label="Filter sessions in archive">
+    </div>
+    <div id="cleanReviewList" class="clean-review-list"></div>
+    ${remoteCheckHTML}
+    <p class="muted">Live chats on this computer are untouched. The cleaned archive is SHA-256 verified before replacing the old file.</p>`;
+
+  const submitClean = () => {
+    const replaceChk = document.getElementById('cleanReplaceRemoteChk');
+    const replaceRemote = !!(replaceChk && replaceChk.checked);
+    const payload = {
+      path: isRemote ? '' : (arch.path || ''),
+      remote_name: isRemote ? arch.name : (arch.remote_name || ''),
+      remove_keys: Array.from(removeSet),
+      replace_remote: replaceRemote,
+    };
+    runJobModal('Cleaning Backup Archive', '/api/archives/clean', payload, showCleanArchiveResult);
+  };
+
+  showModal(`Clean Archive · ${pathBaseName(arch.rel || arch.name)}`, bodyHTML, [
+    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+    { label: canReplaceRemote ? 'Clean & Replace on Server' : 'Clean Local Archive', id: 'cleanConfirmBtn', cls: 'btn-primary', onClick: submitClean },
+  ], { wide: true });
+
+  const listEl = document.getElementById('cleanReviewList');
+  const remCountEl = document.getElementById('cleanRemCount');
+  const keepCountEl = document.getElementById('cleanKeepCount');
+  const saveBytesEl = document.getElementById('cleanSaveBytes');
+  const confirmBtn = document.getElementById('cleanConfirmBtn');
+  const replaceChk = document.getElementById('cleanReplaceRemoteChk');
+
+  const syncImpactAndButton = () => {
+    let remBytes = 0;
+    for (const x of items) {
+      if (removeSet.has(x.s.key)) remBytes += x.s.size || 0;
+    }
+    const remCount = removeSet.size;
+    const keepCount = items.length - remCount;
+    if (remCountEl) remCountEl.textContent = String(remCount);
+    if (keepCountEl) keepCountEl.textContent = String(keepCount);
+    if (saveBytesEl) saveBytesEl.textContent = fmtSize(remBytes);
+    if (confirmBtn) {
+      const willUpload = !!(replaceChk && replaceChk.checked);
+      confirmBtn.textContent = willUpload ? `Clean & Replace on Server (${remCount})` : `Clean Local Archive (${remCount})`;
+      confirmBtn.disabled = remCount === 0 || keepCount === 0;
+    }
+  };
+
+  const renderRows = () => {
+    const q = query.trim().toLowerCase();
+    const visible = items.filter(({ s, reason, proj }) => {
+      if (filterMode === 'flagged' && !reason) return false;
+      if (filterMode === 'removing' && !removeSet.has(s.key)) return false;
+      if (q) {
+        const hay = `${s.title || ''}\n${s.id || ''}\n${proj}\n${appPretty(s.profile)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (!visible.length) {
+      listEl.innerHTML = '<div class="arch-chat-empty muted">No sessions match this filter.</div>';
+      syncImpactAndButton();
+      return;
+    }
+    listEl.innerHTML = visible.map(({ s, reason, proj }) => {
+      const checked = removeSet.has(s.key);
+      const title = s.title || s.id || '(Untitled)';
+      return `<label class="clean-row${checked ? ' is-removing' : ''}">
+        <input type="checkbox" class="clean-row-chk" data-k="${esc(s.key)}"${checked ? ' checked' : ''}>
+        <span class="tool-dot ${appClass(s.profile)}" aria-hidden="true"></span>
+        <span class="clean-row-title" title="${esc(title)}">${esc(title)}</span>
+        <span class="arch-chat-proj" title="${esc(proj)}">${esc(proj)}</span>
+        ${reason ? `<span class="tag tag-noise">${esc(noiseLabel(reason))}</span>` : ''}
+        <span class="clean-row-size num muted">${fmtSize(s.size || 0)}</span>
+      </label>`;
+    }).join('');
+    syncImpactAndButton();
+  };
+
+  listEl.addEventListener('change', e => {
+    const t = e.target;
+    if (!(t instanceof HTMLInputElement) || !t.classList.contains('clean-row-chk')) return;
+    if (t.checked) removeSet.add(t.dataset.k);
+    else removeSet.delete(t.dataset.k);
+    const row = t.closest('.clean-row');
+    if (row) row.classList.toggle('is-removing', t.checked);
+    syncImpactAndButton();
+  });
+
+  document.querySelectorAll('.clean-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.chip;
+      if (kind === 'clear') {
+        removeSet.clear();
+      } else if (kind === 'all-noise') {
+        for (const x of items) if (x.reason) removeSet.add(x.s.key);
+      } else {
+        for (const x of items) if (x.reason === kind) removeSet.add(x.s.key);
+      }
+      renderRows();
+    });
+  });
+
+  document.querySelectorAll('#cleanFilterTabs .seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      filterMode = btn.dataset.mode;
+      document.querySelectorAll('#cleanFilterTabs .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+      renderRows();
+    });
+  });
+
+  const searchEl = document.getElementById('cleanSearchInput');
+  if (searchEl) {
+    searchEl.addEventListener('input', () => {
+      query = searchEl.value;
+      renderRows();
+    });
+  }
+  if (replaceChk) {
+    replaceChk.addEventListener('change', syncImpactAndButton);
+  }
+  renderRows();
+}
+
+function showCleanArchiveResult(res) {
+  loadArchives();
+  loadSyncStatus();
+  if (document.getElementById('view-remote').classList.contains('active')) {
+    loadRemoteList();
+  }
+  const remoteBanner = res.remote_uploaded
+    ? `<div class="ok-banner">${ICO.ok}<div><strong>Cleaned &amp; replaced on your server</strong><br><code>${esc(res.remote_uploaded)}</code></div></div>`
+    : '';
+  showModal('Archive Cleaned', `
+    ${remoteBanner}
+    <div class="summary-strip">
+      <div class="stat-pair"><strong>${res.before_sessions} → ${res.after_sessions}</strong><span class="muted">chats kept</span></div>
+      <div class="stat-pair"><strong>${res.removed_sessions}</strong><span class="muted">removed</span></div>
+      <div class="stat-pair"><strong>${fmtSize(res.before_bytes)} → ${fmtSize(res.after_bytes)}</strong><span class="muted">archive size</span></div>
+    </div>
+    <p><strong>Archive:</strong> <code>${esc(res.path)}</code></p>
+    <p>${res.verified ? '<span class="tag tag-ok">Verified ✓</span>' : ''}</p>
+    <p class="muted num">Completed in ${(res.elapsed_ms / 1000).toFixed(1)}s</p>
+  `, [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
 }
 
 function openDeleteLocalArchiveModal(a) {
@@ -1597,6 +1900,7 @@ async function loadArchives() {
         const mf = a.manifest || {};
         archiveManifestByKey.set(archKey, mf);
         const shortName = pathBaseName(a.rel || a.name);
+        const noiseCount = (mf.sessions || []).filter(s => !!classifyArchiveSessionNoise(s)).length;
         return `<div class="archive-item${isOpen ? ' is-open' : ''}" data-arch-key="${esc(archKey)}">
           <div class="archive-row">
             <button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button>
@@ -1605,6 +1909,7 @@ async function loadArchives() {
                 <span class="archive-date num">${fmtDate(mf.created_utc)}</span>
                 ${a.verified ? '<span class="tag tag-ok">Verified</span>' : ''}
                 ${a.on_vps ? '<span class="tag tag-accent">On server</span>' : ''}
+                ${noiseCount > 0 ? `<span class="tag tag-warn-quiet">${noiseCount} noise</span>` : ''}
               </div>
               <code class="archive-filename" title="${esc(a.rel || a.name)}">${esc(shortName)}</code>
             </div>
@@ -1615,9 +1920,11 @@ async function loadArchives() {
             <div class="archive-col-chats num" data-label="Chats">${a.sessions}</div>
             <div class="archive-col-size num" data-label="Size">${fmtSize(a.size)}</div>
             <div class="archive-col-actions">
-              <button class="btn btn-sm btn-ghost verify-loc-btn" type="button" data-idx="${idx}">Verify</button>
+              <button class="btn btn-sm btn-ghost btn-icon-only btn-danger-ghost del-loc-btn" type="button" data-idx="${idx}" title="Delete archive" aria-label="Delete ${esc(a.name)}">${ICO.trash}</button>
+              <span class="act-sep" aria-hidden="true"></span>
+              <button class="btn btn-sm btn-ghost verify-loc-btn" type="button" data-idx="${idx}">${ICO.shieldCheck}<span>Verify</span></button>
+              ${a.sessions > 0 ? `<button class="btn btn-sm btn-secondary clean-loc-btn" type="button" data-idx="${idx}">${ICO.clean}<span>Clean…</span></button>` : ''}
               <button class="btn btn-sm btn-primary open-loc-btn" type="button" data-idx="${idx}"><span>Open</span>${ICO.arrowRight}</button>
-              <button class="btn btn-sm btn-ghost btn-danger-ghost del-loc-btn" type="button" data-idx="${idx}">Delete</button>
             </div>
           </div>
           <div class="archive-drawer" aria-hidden="${isOpen ? 'false' : 'true'}">
@@ -1638,6 +1945,9 @@ async function loadArchives() {
         ${rowsHTML}
       </div>`;
       wireArchiveExpandRows(wrap);
+      wrap.querySelectorAll('.clean-loc-btn').forEach(b => {
+        b.onclick = () => openCleanArchiveModal(state.localArchives[b.dataset.idx], false);
+      });
       wrap.querySelectorAll('.verify-loc-btn').forEach(b => {
         b.onclick = () => {
           const a = state.localArchives[b.dataset.idx];
@@ -1671,6 +1981,8 @@ async function loadArchives() {
       const mf = a.manifest || null;
       if (mf) archiveManifestByKey.set(archKey, mf);
       const shortName = pathBaseName(a.name);
+      const noiseCount = (mf && mf.sessions) ? mf.sessions.filter(s => !!classifyArchiveSessionNoise(s)).length : 0;
+      const hasSessions = !!(mf && mf.sessions && mf.sessions.length > 0);
       return `<div class="archive-item${isOpen ? ' is-open' : ''}" data-arch-key="${esc(archKey)}">
         <div class="archive-row">
           <button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button>
@@ -1678,6 +1990,7 @@ async function loadArchives() {
             <div class="archive-main-top">
               <span class="archive-date num">${fmtDate(mf ? mf.created_utc : a.mod_time)}</span>
               ${a.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : ''}
+              ${noiseCount > 0 ? `<span class="tag tag-warn-quiet">${noiseCount} noise</span>` : ''}
             </div>
             <code class="archive-filename" title="${esc(a.name)}">${esc(shortName)}</code>
           </div>
@@ -1685,11 +1998,12 @@ async function loadArchives() {
             <span class="archive-source-host">${mf ? esc(mf.host || '—') : '—'}</span>
             <span class="archive-source-sub muted">${mf ? esc(mf.os || '') : 'Server backup'}${mf ? archiveToolDotsHTML(mf) : ''}</span>
           </div>
-          <div class="archive-col-chats num" data-label="Chats">${mf && mf.sessions ? mf.sessions.length : '?'}</div>
+          <div class="archive-col-chats num" data-label="Chats">${hasSessions ? mf.sessions.length : '?'}</div>
           <div class="archive-col-size num" data-label="Size">${fmtSize(a.size)}</div>
           <div class="archive-col-actions">
-            <button class="btn btn-sm btn-primary dl-rem-btn" type="button" data-idx="${idx}"><span>Download &amp; Open</span>${ICO.arrowRight}</button>
-            <button class="btn btn-sm btn-ghost btn-danger-ghost del-rem-btn" type="button" data-idx="${idx}">Delete</button>
+            <button class="btn btn-sm btn-ghost btn-icon-only btn-danger-ghost del-rem-btn" type="button" data-idx="${idx}" title="Delete remote archive" aria-label="Delete ${esc(a.name)}">${ICO.trash}</button>
+            ${hasSessions ? `<span class="act-sep" aria-hidden="true"></span><button class="btn btn-sm btn-secondary clean-rem-btn" type="button" data-idx="${idx}">${ICO.clean}<span>Clean…</span></button>` : ''}
+            <button class="btn btn-sm btn-primary dl-rem-btn" type="button" data-idx="${idx}">${ICO.download}<span>Download &amp; Open</span></button>
           </div>
         </div>
         <div class="archive-drawer" aria-hidden="${isOpen ? 'false' : 'true'}">
@@ -1710,6 +2024,9 @@ async function loadArchives() {
       ${rowsHTML}
     </div>`;
     wireArchiveExpandRows(wrap);
+    wrap.querySelectorAll('.clean-rem-btn').forEach(b => {
+      b.onclick = () => openCleanArchiveModal(state.remoteArchives[b.dataset.idx], true);
+    });
     wrap.querySelectorAll('.dl-rem-btn').forEach(b => {
       b.onclick = () => {
         const ra = state.remoteArchives[b.dataset.idx];
@@ -1944,7 +2261,7 @@ function syncRestoreSelectionUI() {
   }
   const visibleKeys = currentRestoreGroups.flatMap(g => g.items.map(i => i.Key));
   const allSel = visibleKeys.length > 0 && visibleKeys.every(k => state.restoreSelected.has(k));
-  selAllBtn.textContent = allSel ? 'Deselect All' : 'Select All';
+  setBtnLabel(selAllBtn, allSel ? 'Deselect All' : 'Select All');
 }
 
 document.getElementById('restoreSearch').addEventListener('input', rafDebounce(renderRestoreTree));
@@ -2161,6 +2478,94 @@ document.getElementById('applyRestoreBtn').onclick = () => {
 
 // ---- HOSTTIER server VIEW
 
+function syncRemoteFieldVisibility() {
+  const auth = document.getElementById('remAuth').value;
+  const keyField = document.getElementById('remKeyField');
+  const pwField = document.getElementById('remPwField');
+  if (keyField) keyField.classList.toggle('hidden', auth !== 'key');
+  if (pwField) pwField.classList.toggle('hidden', auth === 'key');
+
+  const enc = document.getElementById('remEncrypt').checked;
+  const passInput = document.getElementById('remArchPass');
+  const passWrap = document.getElementById('remArchPassWrap');
+  if (passInput) passInput.disabled = !enc;
+  if (passWrap) passWrap.classList.toggle('is-dimmed', !enc);
+}
+
+function clearRemoteValidation() {
+  document.querySelectorAll('#view-remote .is-invalid').forEach(el => el.classList.remove('is-invalid'));
+  const errEl = document.getElementById('remoteFormError');
+  if (errEl) {
+    errEl.classList.add('hidden');
+    errEl.innerHTML = '';
+  }
+}
+
+function setRemoteFieldError(el, msg) {
+  if (el) {
+    el.classList.add('is-invalid');
+    if (typeof el.focus === 'function') el.focus();
+  }
+  const errEl = document.getElementById('remoteFormError');
+  if (errEl) {
+    errEl.innerHTML = `${ICO.danger}<span>${esc(msg)}</span>`;
+    errEl.classList.remove('hidden');
+  }
+}
+
+function validateRemoteForm(requireHost) {
+  clearRemoteValidation();
+  const enabled = document.getElementById('remEnabled').checked;
+  const hostEl = document.getElementById('remHost');
+  const portEl = document.getElementById('remPort');
+  const userEl = document.getElementById('remUser');
+  const dirEl = document.getElementById('remDir');
+  const auth = document.getElementById('remAuth').value;
+  const keyEl = document.getElementById('remKeyPath');
+  const enc = document.getElementById('remEncrypt').checked;
+  const archPassEl = document.getElementById('remArchPass');
+  const keepEl = document.getElementById('remKeepLast');
+
+  const portRaw = portEl.value.trim();
+  const port = parseInt(portRaw, 10);
+  if (!portRaw || Number.isNaN(port) || port < 1 || port > 65535) {
+    setRemoteFieldError(portEl, 'SSH port must be between 1 and 65535.');
+    return false;
+  }
+  const keepRaw = keepEl.value.trim();
+  const keepLast = parseInt(keepRaw, 10);
+  if (keepRaw !== '' && (Number.isNaN(keepLast) || keepLast < 0)) {
+    setRemoteFieldError(keepEl, 'Retention must be 0 or a positive number.');
+    return false;
+  }
+  if (requireHost || enabled) {
+    if (!hostEl.value.trim()) {
+      setRemoteFieldError(hostEl, 'Enter your server Host / IP address.');
+      return false;
+    }
+    if (!userEl.value.trim()) {
+      setRemoteFieldError(userEl, 'Enter the SSH username for your server.');
+      return false;
+    }
+    if (!dirEl.value.trim()) {
+      setRemoteFieldError(dirEl, 'Enter the remote shared folder path.');
+      return false;
+    }
+    if (auth === 'key' && !keyEl.value.trim()) {
+      setRemoteFieldError(keyEl, 'Enter your SSH private key path.');
+      return false;
+    }
+  }
+  if (enc) {
+    const hasSavedArchPw = !!(state.secrets && state.secrets.has_archive_passphrase);
+    if (!archPassEl.value && !hasSavedArchPw) {
+      setRemoteFieldError(archPassEl, 'Enter an archive passphrase to enable .tar.zst.enc encryption.');
+      return false;
+    }
+  }
+  return true;
+}
+
 function renderRemoteForm() {
   const r = (state.config && state.config.remote) || {};
   document.getElementById('remEnabled').checked = !!r.enabled;
@@ -2174,7 +2579,23 @@ function renderRemoteForm() {
   document.getElementById('remKeepLast').value = r.keep_last || 0;
   document.getElementById('remPwSaved').classList.toggle('hidden', !(state.secrets && state.secrets.has_remote_password));
   document.getElementById('remArchPwSaved').classList.toggle('hidden', !(state.secrets && state.secrets.has_archive_passphrase));
+  clearRemoteValidation();
+  syncRemoteFieldVisibility();
 }
+
+document.getElementById('remAuth').addEventListener('change', () => {
+  clearRemoteValidation();
+  syncRemoteFieldVisibility();
+});
+document.getElementById('remEncrypt').addEventListener('change', () => {
+  clearRemoteValidation();
+  syncRemoteFieldVisibility();
+});
+document.getElementById('view-remote').addEventListener('input', e => {
+  if (e.target instanceof Element && e.target.classList.contains('is-invalid')) {
+    e.target.classList.remove('is-invalid');
+  }
+});
 
 async function saveRemoteConfig() {
   const cfg = Object.assign({}, state.config);
@@ -2206,21 +2627,40 @@ async function saveRemoteConfig() {
 }
 
 document.getElementById('saveRemoteBtn').onclick = async () => {
-  await saveRemoteConfig();
-  document.getElementById('remoteTestBadge').textContent = 'Saved';
-  notify('Server settings saved.', 'ok');
+  if (!validateRemoteForm(false)) return;
+  const btn = document.getElementById('saveRemoteBtn');
+  const badge = document.getElementById('remoteTestBadge');
+  btn.disabled = true;
+  setBtnLabel(btn, 'Saving…');
+  try {
+    await saveRemoteConfig();
+    badge.innerHTML = '<span class="tag tag-ok">Settings saved</span>';
+    notify('Server settings saved.', 'ok');
+  } catch (err) {
+    setRemoteFieldError(null, err.message);
+  } finally {
+    btn.disabled = false;
+    setBtnLabel(btn, 'Save server settings');
+  }
 };
 
 document.getElementById('testRemoteBtn').onclick = async () => {
-  await saveRemoteConfig();
+  if (!validateRemoteForm(true)) return;
+  const btn = document.getElementById('testRemoteBtn');
   const badge = document.getElementById('remoteTestBadge');
-  badge.textContent = 'Testing connection…';
+  btn.disabled = true;
+  setBtnLabel(btn, 'Testing…');
+  badge.innerHTML = '<span class="tag">Testing connection…</span>';
   try {
+    await saveRemoteConfig();
     const res = await api('/api/remote/test', { method: 'POST' });
-    badge.innerHTML = `<span class="tag tag-ok num">Connected (${res.latency_ms} ms · writable=${res.writable})</span>`;
+    badge.innerHTML = `<span class="tag tag-ok num">Connected · ${res.latency_ms} ms · ${res.writable ? 'writable' : 'read-only'}</span>`;
     loadRemoteList();
   } catch (err) {
     badge.innerHTML = `<span class="tag tag-err">${esc(err.message)}</span>`;
+  } finally {
+    btn.disabled = false;
+    setBtnLabel(btn, 'Test Connection');
   }
 };
 
@@ -2228,36 +2668,92 @@ document.getElementById('refreshRemoteListBtn').onclick = loadRemoteList;
 
 async function loadRemoteList() {
   const el = document.getElementById('remoteArchivesTable');
+  const refreshBtn = document.getElementById('refreshRemoteListBtn');
   if (!state.config || !state.config.remote || !state.config.remote.host) {
     el.innerHTML = renderEmptyState(
       ICO.cloud,
       'Your server is not set up yet',
-      'Enter your server address, username and password above, then click Test Connection.'
+      'Enter your server address, username and credentials above, then click Test Connection.'
     );
     return;
   }
-  el.innerHTML = '<p class="muted">Listing backups on your server…</p>';
+  if (refreshBtn) refreshBtn.disabled = true;
+  el.innerHTML = '<div class="archive-loading muted">Listing backups on your server…</div>';
   try {
     const res = await api('/api/archives?source=remote');
     const list = res.remote || [];
+    state.remoteArchives = list;
     if (!list.length) {
       el.innerHTML = renderEmptyState(
         ICO.cloud,
         'No remote archives yet',
-        'Enable "Upload to your server" when creating a backup to sync archives to your shared remote folder.'
+        'Enable “Upload to your server” when backing up to sync archives to your shared remote folder.'
       );
       return;
     }
-    el.innerHTML = `<table class="tbl"><thead><tr><th>Name</th><th>Size</th><th>Modified</th><th>Encryption</th></tr></thead><tbody>` +
-      list.map(r => `<tr>
-        <td data-label="Name"><code>${esc(r.name)}</code></td>
-        <td data-label="Size">${fmtSize(r.size)}</td>
-        <td data-label="Modified">${fmtDate(r.mod_time)}</td>
-        <td data-label="Encryption">${r.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : 'Plain'}</td>
-      </tr>`).join('') +
-      '</tbody></table>';
+    const rowsHTML = list.map((r, idx) => {
+      const mf = r.manifest || null;
+      const sessions = (mf && mf.sessions) || [];
+      const hasSessions = sessions.length > 0;
+      const noiseCount = sessions.filter(s => !!classifyArchiveSessionNoise(s)).length;
+      return `<div class="remote-arch-row">
+        <div class="remote-arch-name">
+          <code class="archive-filename" title="${esc(r.name)}">${esc(r.name)}</code>
+          ${noiseCount > 0 ? `<span class="tag tag-warn-quiet">${noiseCount} noise</span>` : ''}
+        </div>
+        <div class="remote-arch-chats num" data-label="Chats">${hasSessions ? sessions.length : '—'}</div>
+        <div class="remote-arch-size num" data-label="Size">${fmtSize(r.size)}</div>
+        <div class="remote-arch-date num" data-label="Modified">${fmtDate(mf ? mf.created_utc : r.mod_time)}</div>
+        <div class="remote-arch-enc" data-label="Encryption">${r.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : '<span class="tag tag-noise">Plain</span>'}</div>
+        <div class="remote-arch-actions">
+          <button class="btn btn-sm btn-ghost btn-icon-only btn-danger-ghost rem-del-btn" type="button" data-idx="${idx}" title="Delete remote archive" aria-label="Delete ${esc(r.name)}">${ICO.trash}</button>
+          ${hasSessions ? `<span class="act-sep" aria-hidden="true"></span><button class="btn btn-sm btn-secondary rem-clean-btn" type="button" data-idx="${idx}">${ICO.clean}<span>Clean…</span></button>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+
+    el.innerHTML = `<div class="remote-arch-list">
+      <div class="remote-arch-head">
+        <span>Archive</span>
+        <span class="num-col">Chats</span>
+        <span class="num-col">Size</span>
+        <span>Modified</span>
+        <span>Format</span>
+        <span class="act-col">Actions</span>
+      </div>
+      ${rowsHTML}
+    </div>`;
+
+    el.querySelectorAll('.rem-clean-btn').forEach(b => {
+      b.onclick = () => openCleanArchiveModal(state.remoteArchives[b.dataset.idx], true);
+    });
+    el.querySelectorAll('.rem-del-btn').forEach(b => {
+      b.onclick = () => {
+        const ra = state.remoteArchives[b.dataset.idx];
+        showModal('Delete Remote Archive', `<p>Remove <code>${esc(ra.name)}</code> from your server?</p>`, [
+          { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+          { label: 'Delete Remote File', cls: 'btn-danger', onClick: async () => {
+            await api('/api/remote/delete', { method: 'POST', body: { name: ra.name } });
+            closeModal();
+            notify(`Deleted remote archive ${ra.name}`, 'ok');
+            loadRemoteList();
+            loadSyncStatus();
+          } },
+        ], { danger: true });
+      };
+    });
   } catch (err) {
-    el.innerHTML = `<div class="danger-banner panel-notice">${ICO.danger}<div>${esc(err.message)}</div></div>`;
+    el.innerHTML = `<div class="danger-banner panel-notice">
+      ${ICO.danger}
+      <div class="remote-err-body">
+        <div>${esc(err.message)}</div>
+        <button id="retryRemoteListBtn" class="btn btn-sm btn-secondary" type="button">Try again</button>
+      </div>
+    </div>`;
+    const retry = document.getElementById('retryRemoteListBtn');
+    if (retry) retry.onclick = loadRemoteList;
+  } finally {
+    if (refreshBtn) refreshBtn.disabled = false;
   }
 }
 
@@ -2872,7 +3368,7 @@ function homeSet(icon, headline, detail, action, actionLabel, enabled = true) {
   document.getElementById('homeHeadline').textContent = headline;
   document.getElementById('homeDetail').textContent = detail;
   const btn = document.getElementById('homeActionBtn');
-  btn.textContent = actionLabel;
+  setBtnLabel(btn, actionLabel);
   btn.disabled = !enabled;
   btn.onclick = action;
 }
@@ -2883,9 +3379,10 @@ function renderHome() {
   const notes = document.getElementById('homeNotes');
   notes.innerHTML = '';
 
-  // Chats per app on this computer
+  // Chats per app on this computer (skip empty & noise sessions so Home matches SyncStatus)
   const byApp = new Map();
   for (const s of sessions) {
+    if (s.NoiseReason) continue;
     const cur = byApp.get(s.Profile) || { n: 0, last: '' };
     cur.n++;
     if (s.Updated && s.Updated > cur.last) cur.last = s.Updated;
@@ -2996,7 +3493,7 @@ async function loadHomeAuto() {
     }
     const on = st.installed && st.active;
     title.textContent = on ? `On · every ${st.interval_minutes} minutes` : 'Off';
-    btn.textContent = on ? 'Turn off' : 'Turn on';
+    setBtnLabel(btn, on ? 'Turn off' : 'Turn on');
     btn.onclick = async () => {
       if (!on && !serverConfigured()) { openSetupWizard(); return; }
       btn.disabled = true;

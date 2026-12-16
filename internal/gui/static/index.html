@@ -133,7 +133,10 @@
               <h1 id="homeHeadline">Checking your chats…</h1>
               <p id="homeDetail" class="muted"></p>
             </div>
-            <button id="homeActionBtn" class="btn btn-primary btn-lg" type="button" disabled>Sync now</button>
+            <button id="homeActionBtn" class="btn btn-primary btn-lg" type="button" disabled>
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/></svg>
+              <span class="btn-label">Sync now</span>
+            </button>
           </div>
           <div id="homeNotes"></div>
 
@@ -148,7 +151,10 @@
               <strong id="homeAutoTitle">Off</strong>
               <p class="muted">Every 30 minutes SessionBridge offers to upload your changed chats. It always asks first.</p>
             </div>
-            <button id="homeAutoBtn" class="btn btn-secondary" type="button">Turn on</button>
+            <button id="homeAutoBtn" class="btn btn-secondary" type="button">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.1 1.2"/></svg>
+              <span class="btn-label">Turn on</span>
+            </button>
           </div>
         </section>
 
@@ -175,8 +181,14 @@
                 </div>
               </div>
               <div class="sync-bar-actions">
-                <button id="checkSyncBtn" class="btn btn-sm btn-ghost" type="button">Check</button>
-                <button id="syncNowBtn" class="btn btn-sm btn-secondary" type="button">Sync…</button>
+                <button id="checkSyncBtn" class="btn btn-sm btn-ghost" type="button">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
+                  <span>Check</span>
+                </button>
+                <button id="syncNowBtn" class="btn btn-sm btn-secondary" type="button">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/></svg>
+                  <span>Sync…</span>
+                </button>
               </div>
             </div>
           </div>
@@ -188,12 +200,16 @@
               <div class="input-group grow">
                 <input id="backupDestInput" type="text" placeholder="~/sessionbridge-backups">
                 <select id="recentDestsSelect" aria-label="Recent backup destinations"></select>
-                <button id="browseBackupDestBtn" class="btn btn-secondary" type="button">Browse</button>
+                <button id="browseBackupDestBtn" class="btn btn-secondary" type="button">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 011.2-1.2h3.2l1.4 1.5h5.4a1.2 1.2 0 011.2 1.2v6.1a1.2 1.2 0 01-1.2 1.2H3a1.2 1.2 0 01-1.2-1.2V4.2z"/></svg>
+                  <span>Browse</span>
+                </button>
               </div>
             </div>
             <div class="options-row">
               <label class="check-inline"><input type="checkbox" id="backupWholeProfiles"> Whole app profiles (same OS)</label>
               <label class="check-inline"><input type="checkbox" id="backupAutoVerify" checked> Check the backup after saving</label>
+              <label class="check-inline"><input type="checkbox" id="backupSkipNoise" checked> Skip empty &amp; noise sessions</label>
               <label class="check-inline"><input type="checkbox" id="backupOptional"> Include caches</label>
               <label class="check-inline"><input type="checkbox" id="backupUploadVPC"> Upload to your server</label>
             </div>
@@ -209,8 +225,18 @@
                 <option value="largest">Largest</option>
                 <option value="name">Name</option>
               </select>
-              <button id="backupSelectAllBtn" class="btn btn-ghost" type="button">Select All</button>
-              <button id="backupRescanBtn" class="btn btn-ghost" type="button">Rescan</button>
+              <button id="backupNoiseToggleBtn" class="btn btn-ghost hidden" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11L9.4 8.3v4.2l-2.8 1V8.3L2.5 3.5z"/></svg>
+                <span class="btn-label">Show noise</span>
+              </button>
+              <button id="backupSelectAllBtn" class="btn btn-ghost" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2"/><path d="M5.3 8.1l1.9 1.9 3.6-3.9"/></svg>
+                <span class="btn-label">Select All</span>
+              </button>
+              <button id="backupRescanBtn" class="btn btn-ghost" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
+                <span>Rescan</span>
+              </button>
             </div>
           </div>
 
@@ -229,7 +255,10 @@
                   </button>
                 </div>
               </div>
-              <button id="runBackupBtn" class="btn btn-primary" type="button">Create Backup Archive</button>
+              <button id="runBackupBtn" class="btn btn-primary" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10.5V2.5M4.8 5.7L8 2.5l3.2 3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/></svg>
+                <span class="btn-label">Create Backup Archive</span>
+              </button>
             </div>
           </div>
         </section>
@@ -259,7 +288,10 @@
               <h2>Available Archives</h2>
               <div class="toolbar-right">
                 <span id="archiveSourceLabel" class="muted">Local backup archives</span>
-                <button id="refreshArchivesBtn" class="btn btn-ghost" type="button">Refresh</button>
+                <button id="refreshArchivesBtn" class="btn btn-ghost" type="button">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
+                  <span>Refresh</span>
+                </button>
               </div>
             </div>
             <div id="archivesList" class="panel archive-list-panel"></div>
@@ -281,7 +313,10 @@
               <div id="restoreAppChips" class="seg-group" role="tablist" aria-label="Filter archive by tool"></div>
               <div class="toolbar-right">
                 <input id="restoreSearch" type="search" placeholder="Filter archive sessions…" aria-label="Filter archive sessions">
-                <button id="restoreSelectAllBtn" class="btn btn-ghost" type="button">Select All</button>
+                <button id="restoreSelectAllBtn" class="btn btn-ghost" type="button">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2"/><path d="M5.3 8.1l1.9 1.9 3.6-3.9"/></svg>
+                  <span class="btn-label">Select All</span>
+                </button>
               </div>
             </div>
             <div id="restoreTreeWrap" class="panel list-surface"></div>
@@ -340,7 +375,10 @@
                 </svg>
                 <span>Destinations</span>
               </button>
-              <button id="recheckPreflightBtn" class="btn btn-ghost" type="button">Re-check</button>
+              <button id="recheckPreflightBtn" class="btn btn-ghost" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
+                <span>Re-check</span>
+              </button>
             </div>
             <h2 id="preflightHeading" class="section-heading">Pre-flight Checks</h2>
             <div id="preflightCard" class="panel"></div>
@@ -349,7 +387,10 @@
             <div class="action-bar selection-dock">
               <span class="dock-hint muted">Replaced files are moved to <code>.sessionbridge-prerestore-*</code>.</span>
               <div class="action-btns">
-                <button id="applyRestoreBtn" class="btn btn-primary" type="button">Apply Restore</button>
+                <button id="applyRestoreBtn" class="btn btn-primary" type="button">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M5.2 8.2l2 2 3.8-4.2"/></svg>
+                  <span>Apply Restore</span>
+                </button>
               </div>
             </div>
           </div>
@@ -359,42 +400,111 @@
         <section id="view-remote" class="view">
           <div class="view-header">
             <h1>Your server</h1>
-            <button id="testRemoteBtn" class="btn btn-secondary" type="button">Test Connection</button>
+            <button id="testRemoteBtn" class="btn btn-secondary" type="button">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8.5h2.4l1.5-3.5 2.4 6 1.6-3.5H14"/></svg>
+              <span class="btn-label">Test Connection</span>
+            </button>
           </div>
           <h2 class="section-heading">Connection &amp; Encryption</h2>
-          <div class="panel">
-            <div class="form-grid">
-              <label class="check-field"><input type="checkbox" id="remEnabled"> Upload to your server when backing up</label>
-              <label>Host / IP <input type="text" id="remHost" placeholder="198.51.100.10"></label>
-              <label>SSH Port <input type="number" id="remPort" value="22"></label>
-              <label>Username <input type="text" id="remUser" placeholder="david"></label>
-              <label>Auth Method
-                <select id="remAuth">
-                  <option value="password">Password</option>
-                  <option value="key">SSH Private Key</option>
-                </select>
+          <div class="panel server-panel">
+            <div class="server-enable-row">
+              <label class="server-toggle">
+                <input type="checkbox" id="remEnabled">
+                <span>
+                  <strong>Upload to your server when backing up</strong>
+                  <small class="muted">Sync archives to your shared SFTP folder</small>
+                </span>
               </label>
-              <label>SSH Password <span id="remPwSaved" class="tag tag-ok hidden">Saved</span>
-                <input type="password" id="remPassword" placeholder="Leave blank to keep existing">
+              <span id="remoteTestBadge" class="remote-status-slot"></span>
+            </div>
+
+            <div class="server-section">
+              <div class="server-section-title">Connection</div>
+              <div class="server-grid-conn">
+                <label class="field-group">
+                  <span class="field-label-text">Host / IP</span>
+                  <input type="text" id="remHost" autocomplete="off" spellcheck="false" placeholder="198.51.100.10">
+                </label>
+                <label class="field-group">
+                  <span class="field-label-text">SSH Port</span>
+                  <input type="number" id="remPort" min="1" max="65535" value="22">
+                </label>
+                <label class="field-group">
+                  <span class="field-label-text">Username</span>
+                  <input type="text" id="remUser" autocomplete="off" spellcheck="false" placeholder="deploy">
+                </label>
+              </div>
+              <label class="field-group">
+                <span class="field-label-text">Remote Shared Folder</span>
+                <input type="text" id="remDir" class="mono-input" autocomplete="off" spellcheck="false" placeholder="/backups/sessionbridge">
               </label>
-              <label>SSH Key Path <input type="text" id="remKeyPath" placeholder="~/.ssh/id_ed25519"></label>
-              <label>Remote Shared Folder <input type="text" id="remDir" placeholder="/backups/sessionbridge"></label>
-              <label class="check-field"><input type="checkbox" id="remEncrypt"> Encrypt archives (.tar.zst.enc)</label>
-              <label>Archive Passphrase <span id="remArchPwSaved" class="tag tag-ok hidden">Saved</span>
-                <input type="password" id="remArchPass" placeholder="Passphrase for .tar.zst.enc">
-              </label>
-              <label>Retention (keep latest N plus any archive holding a session’s newest copy; 0 = all) <input type="number" id="remKeepLast" value="0" min="0"></label>
-              <div class="form-actions">
-                <button id="saveRemoteBtn" class="btn btn-primary" type="button">Save server settings</button>
-                <span id="remoteTestBadge" class="muted"></span>
+            </div>
+
+            <div class="server-section">
+              <div class="server-section-title">Authentication</div>
+              <div class="server-grid-auth">
+                <label class="field-group">
+                  <span class="field-label-text">Auth Method</span>
+                  <select id="remAuth">
+                    <option value="password">Password</option>
+                    <option value="key">SSH Private Key</option>
+                  </select>
+                </label>
+                <label id="remKeyField" class="field-group hidden">
+                  <span class="field-label-text">SSH Key Path</span>
+                  <input type="text" id="remKeyPath" class="mono-input" autocomplete="off" spellcheck="false" placeholder="~/.ssh/id_ed25519">
+                </label>
+                <label id="remPwField" class="field-group">
+                  <span class="field-label-row">
+                    <span class="field-label-text">SSH Password</span>
+                    <span id="remPwSaved" class="tag tag-ok hidden">Saved</span>
+                  </span>
+                  <input type="password" id="remPassword" placeholder="Leave blank to keep existing">
+                </label>
               </div>
             </div>
+
+            <div class="server-section">
+              <div class="server-section-title">Encryption &amp; Retention</div>
+              <div class="server-grid-sec">
+                <div class="field-stack">
+                  <label class="check-inline">
+                    <input type="checkbox" id="remEncrypt">
+                    <span>Encrypt archives (<code>.tar.zst.enc</code>)</span>
+                  </label>
+                  <label id="remArchPassWrap" class="field-group">
+                    <span class="field-label-row">
+                      <span class="field-label-text">Archive Passphrase</span>
+                      <span id="remArchPwSaved" class="tag tag-ok hidden">Saved</span>
+                    </span>
+                    <input type="password" id="remArchPass" placeholder="Passphrase for .tar.zst.enc">
+                  </label>
+                </div>
+                <label class="field-group">
+                  <span class="field-label-text">Retention (keep latest N)</span>
+                  <input type="number" id="remKeepLast" value="0" min="0">
+                  <span class="field-hint muted">0 keeps all. Always keeps any archive holding a chat’s newest copy.</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="server-foot">
+              <div id="remoteFormError" class="form-inline-err hidden" role="alert"></div>
+              <button id="saveRemoteBtn" class="btn btn-primary" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M5.2 8.2l2 2 3.8-4.2"/></svg>
+                <span class="btn-label">Save server settings</span>
+              </button>
+            </div>
           </div>
+
           <div class="section-head">
             <h2>Remote Archives</h2>
-            <button id="refreshRemoteListBtn" class="btn btn-ghost" type="button">Refresh</button>
+            <button id="refreshRemoteListBtn" class="btn btn-ghost" type="button">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
+              <span>Refresh</span>
+            </button>
           </div>
-          <div id="remoteArchivesTable" class="panel table-panel"></div>
+          <div id="remoteArchivesTable" class="panel archive-list-panel"></div>
         </section>
 
         <!-- HISTORY & ROLLBACK VIEW -->
@@ -402,15 +512,24 @@
           <div class="view-header">
             <h1>History &amp; Undo</h1>
             <div class="action-btns">
-              <button id="cleanQuarantineBtn" class="btn btn-secondary" type="button">Clear undo files older than 7 days</button>
-              <button id="refreshHistoryBtn" class="btn btn-ghost" type="button">Refresh</button>
+              <button id="refreshHistoryBtn" class="btn btn-ghost" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
+                <span>Refresh</span>
+              </button>
+              <button id="cleanQuarantineBtn" class="btn btn-secondary" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h11M6 4.2V2.7h4v1.5M4.5 4.2l.6 8.8a1 1 0 001 .9h3.8a1 1 0 001-.9l.6-8.8"/></svg>
+                <span>Clear undo files older than 7 days</span>
+              </button>
             </div>
           </div>
           <h2 class="section-heading">Restores you can undo</h2>
           <div id="journalsList" class="panel table-panel"></div>
           <div class="section-head">
             <h2>Operation Log</h2>
-            <button id="clearHistoryBtn" class="btn btn-sm btn-ghost" type="button" disabled>Clear Log</button>
+            <button id="clearHistoryBtn" class="btn btn-sm btn-ghost btn-danger-ghost" type="button" disabled>
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h11M6 4.2V2.7h4v1.5M4.5 4.2l.6 8.8a1 1 0 001 .9h3.8a1 1 0 001-.9l.6-8.8"/></svg>
+              <span>Clear Log</span>
+            </button>
           </div>
           <div id="historyTable" class="panel table-panel"></div>
         </section>
@@ -419,7 +538,10 @@
         <section id="view-settings" class="view">
           <div class="view-header">
             <h1>Settings</h1>
-            <button id="saveSettingsBtn" class="btn btn-primary" type="button">Save Settings</button>
+            <button id="saveSettingsBtn" class="btn btn-primary" type="button">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M5.2 8.2l2 2 3.8-4.2"/></svg>
+              <span>Save Settings</span>
+            </button>
           </div>
           <div class="section-head">
             <h2>App</h2>
@@ -478,14 +600,20 @@
               </svg>
               <span>Linux matching folders</span>
             </h2>
-            <button id="syncPathMapBtn" class="btn btn-sm btn-secondary" type="button">Share with your server</button>
+            <button id="syncPathMapBtn" class="btn btn-sm btn-secondary" type="button">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/></svg>
+              <span>Share with your server</span>
+            </button>
           </div>
           <div class="panel">
             <div id="pathMapList"></div>
             <div class="inline-add">
               <input id="pmWin" type="text" placeholder="Windows path (e.g. G:\Office Work)">
               <input id="pmLin" type="text" placeholder="Linux path (e.g. /home/david/Documents/office)">
-              <button id="addPathMapBtn" class="btn btn-secondary" type="button">Add Pair</button>
+              <button id="addPathMapBtn" class="btn btn-secondary" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+                <span>Add Pair</span>
+              </button>
             </div>
           </div>
           <h2 class="section-heading">Named Presets</h2>
@@ -495,7 +623,10 @@
               <input id="presetName" type="text" placeholder="Preset name (e.g. win11-to-omarchy)">
               <label class="check-inline"><input type="checkbox" id="presetUpload"> Upload to server</label>
               <label class="check-inline"><input type="checkbox" id="presetVerify" checked> Verify</label>
-              <button id="addPresetBtn" class="btn btn-secondary" type="button">Save Preset</button>
+              <button id="addPresetBtn" class="btn btn-secondary" type="button">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+                <span>Save Preset</span>
+              </button>
             </div>
           </div>
         </section>

@@ -251,6 +251,9 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 			continue
 		}
 		for _, se := range ra.Manifest.Sessions {
+			if catalog.ClassifyNoise(se.Profile, se.Title, se.Project, se.ProjectPath, -1, false) != "" {
+				continue
+			}
 			prev, ok := latestRemote[se.Key]
 			if !ok || se.Updated.After(prev.entry.Updated) {
 				latestRemote[se.Key] = remoteLatest{
@@ -268,10 +271,17 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		st.Error = err.Error()
 		return st, err
 	}
-	st.TotalLocal = len(locals)
-	st.BackedUpStatus = make(map[string]string, len(locals))
-	localByKey := make(map[string]catalog.Session, len(locals))
+	var realLocals []catalog.Session
 	for _, l := range locals {
+		if l.NoiseReason != "" {
+			continue
+		}
+		realLocals = append(realLocals, l)
+	}
+	st.TotalLocal = len(realLocals)
+	st.BackedUpStatus = make(map[string]string, len(realLocals))
+	localByKey := make(map[string]catalog.Session, len(realLocals))
+	for _, l := range realLocals {
 		localByKey[l.Key] = l
 	}
 
@@ -308,7 +318,7 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		}
 	}
 
-	for _, loc := range locals {
+	for _, loc := range realLocals {
 		rl, ok := latestRemote[loc.Key]
 		if !ok {
 			st.LocalNewer = append(st.LocalNewer, SyncSessionDiff{

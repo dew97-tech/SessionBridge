@@ -225,6 +225,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/sessions/delete-batch", s.auth(s.post(s.handleDeleteSessionsBatch)))
 	mux.HandleFunc("/api/processes", s.auth(s.handleProcesses))
 	mux.HandleFunc("/api/archives", s.auth(s.handleArchives))
+	mux.HandleFunc("/api/archives/clean", s.auth(s.post(s.handleCleanArchive)))
 	mux.HandleFunc("/api/archives/delete", s.auth(s.post(s.handleDeleteLocalArchive)))
 	mux.HandleFunc("/api/verify", s.auth(s.post(s.handleVerify)))
 	mux.HandleFunc("/api/backup", s.auth(s.post(s.handleBackup)))
@@ -518,6 +519,20 @@ func (s *server) handleArchives(w http.ResponseWriter, r *http.Request) {
 	}
 	loc = s.svc.AnnotateLocalArchivesWithVPS(r.Context(), loc)
 	writeJSON(w, http.StatusOK, map[string]any{"local": loc})
+}
+
+func (s *server) handleCleanArchive(w http.ResponseWriter, r *http.Request) {
+	var req app.CleanArchiveRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	id := s.startJob("clean-archive", func(prog progress.Func) (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		return s.svc.CleanArchive(ctx, req, prog)
+	})
+	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": id})
 }
 
 func (s *server) handleDeleteLocalArchive(w http.ResponseWriter, r *http.Request) {
