@@ -274,7 +274,18 @@ async function bootstrap() {
   loadSyncStatus();
   loadAutoSyncStatus();
   loadHomeAuto();
+  checkForUpdatesQuiet();
   setInterval(pollProcesses, 2500);
+}
+
+async function checkForUpdatesQuiet() {
+  try {
+    const { status: st } = await api('/api/update/check', { method: 'POST' });
+    const updBtn = document.getElementById('updateBtn');
+    if (updBtn) {
+      updBtn.classList.toggle('hidden', !(st && st.available && !st.blocked));
+    }
+  } catch {}
 }
 
 async function pollProcesses() {
