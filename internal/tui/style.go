@@ -11,13 +11,13 @@ import (
 
 // Colours are ANSI-256 numbers; lipgloss degrades them on terminals with fewer colours.
 var (
-	stOn     = lipgloss.NewStyle().Foreground(lipgloss.Color("78")).Bold(true)
-	stPart   = lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
-	stOK     = lipgloss.NewStyle().Foreground(lipgloss.Color("78"))
-	stArt    = lipgloss.NewStyle().Foreground(lipgloss.Color("110"))
-	stKey    = lipgloss.NewStyle().Foreground(lipgloss.Color("141")).Bold(true)
-	stFilled = lipgloss.NewStyle().Foreground(lipgloss.Color("78"))
-	stChipOn = lipgloss.NewStyle().Foreground(lipgloss.Color("16")).Background(lipgloss.Color("110")).Bold(true).Padding(0, 1)
+	stOn     = lipgloss.NewStyle().Foreground(lipgloss.Color("#45c985")).Bold(true)
+	stPart   = lipgloss.NewStyle().Foreground(lipgloss.Color("#e6aa3e")).Bold(true)
+	stOK     = lipgloss.NewStyle().Foreground(lipgloss.Color("#45c985"))
+	stArt    = lipgloss.NewStyle().Foreground(lipgloss.Color("#5fd4c4"))
+	stKey    = lipgloss.NewStyle().Foreground(lipgloss.Color("#5fd4c4")).Bold(true)
+	stFilled = lipgloss.NewStyle().Foreground(lipgloss.Color("#45c985"))
+	stChipOn = lipgloss.NewStyle().Foreground(lipgloss.Color("16")).Background(lipgloss.Color("#5fd4c4")).Bold(true).Padding(0, 1)
 	stChip   = lipgloss.NewStyle().Faint(true).Padding(0, 1)
 )
 
@@ -55,9 +55,9 @@ func (m model) banner() string {
 func appStyle(name string) lipgloss.Style {
 	switch {
 	case strings.HasPrefix(name, "Claude"):
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true)
+		return lipgloss.NewStyle().Foreground(lipgloss.Color("#f29b56")).Bold(true)
 	case strings.HasPrefix(name, "Antigravity"):
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("75")).Bold(true)
+		return lipgloss.NewStyle().Foreground(lipgloss.Color("#73b4ff")).Bold(true)
 	}
 	return stGroup
 }

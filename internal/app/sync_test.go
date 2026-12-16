@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,13 +222,23 @@ func TestSyncPathMapAndPushPullSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// While Claude Code runs on Machine B, sync must skip its pull with a warning instead of failing.
+	svcB.procsLister = func() ([]proc.Process, error) {
+		return []proc.Process{{PID: 999999, Name: "claude", Exe: "/usr/lib/claude-code/claude"}}, nil
+	}
+	resBusy, err := svcB.RunSync(ctx, SyncRequest{Pull: true, Push: false}, nil)
+	if err != nil || resBusy.PulledSessions != 0 || !strings.Contains(strings.Join(resBusy.Warnings, "\n"), "skipped pulling 1 claude-code") {
+		t.Fatalf("expected skipped pull while claude-code runs, got %+v %v", resBusy, err)
+	}
+	svcB.procsLister = func() ([]proc.Process, error) { return nil, nil }
+
 	// Sync on Machine B should pull both PathMap and sessA!
 	resB, err := svcB.RunSync(ctx, SyncRequest{Pull: true, Push: false}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resB.PathMap == nil || resB.PathMap.AddedLocal != 1 {
-		t.Fatalf("expected PathMap merged into Machine B, got %+v", resB.PathMap)
+	if resBusy.PathMap == nil || resBusy.PathMap.AddedLocal != 1 || resB.PathMap == nil || len(resB.PathMap.Pairs) != 1 {
+		t.Fatalf("expected PathMap merged into Machine B, got %+v / %+v", resBusy.PathMap, resB.PathMap)
 	}
 	if resB.PulledSessions != 1 || resB.PulledAdded < 1 {
 		t.Fatalf("expected Machine B to pull sessA, got %+v", resB)

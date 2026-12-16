@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -287,5 +288,26 @@ func TestSFTPRenameDir(t *testing.T) {
 	}
 	if st, err := os.Stat(freshDir); err != nil || !st.IsDir() {
 		t.Fatalf("expected %s directory created", freshDir)
+	}
+}
+
+func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	m := func(keys ...string) *archive.Manifest {
+		var ss []archive.SessionEntry
+		for _, k := range keys {
+			ss = append(ss, archive.SessionEntry{Key: k, Updated: t0})
+		}
+		return &archive.Manifest{Sessions: ss}
+	}
+	got := prunable([]retainItem{
+		{Name: "new", Time: t0.Add(4 * time.Hour), Manifest: m("linux:a")},
+		{Name: "dup", Time: t0.Add(3 * time.Hour), Manifest: m("linux:a")},              // superseded -> prune
+		{Name: "windows", Time: t0.Add(2 * time.Hour), Manifest: m("win:b", "linux:a")}, // only copy of win:b -> keep
+		{Name: "nomanifest", Time: t0.Add(time.Hour)},                                   // unknown -> keep
+		{Name: "win-old", Time: t0, Manifest: m("win:b")},                               // covered by "windows" -> prune
+	}, 1)
+	if strings.Join(got, ",") != "dup,win-old" {
+		t.Fatalf("prunable = %v", got)
 	}
 }

@@ -10,6 +10,24 @@ import (
 	"time"
 )
 
+// Confirm shows a desktop notification with Sync/Skip buttons. Skip, dismissal or 2 minutes of silence mean no.
+func Confirm(title, body string) (bool, error) {
+	if _, err := exec.LookPath("notify-send"); err != nil {
+		return false, errors.New("confirmation popup unavailable (install libnotify for notify-send)")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute+10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "notify-send", "--app-name=SessionBridge", "--urgency=critical",
+		"--expire-time=120000", "--action=sync=Sync", "--action=skip=Skip", title, body).Output()
+	if ctx.Err() != nil {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(out)) == "sync", nil
+}
+
 var errPickerUnavailable = errors.New("native folder picker unavailable (install zenity or kdialog)")
 
 func pickFolderNative(title, initial string) (path string, cancelled bool, err error) {

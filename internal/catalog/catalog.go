@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -333,6 +334,9 @@ func (ti *transcriptInfo) consider(line []byte) {
 func contentText(raw json.RawMessage) string {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
+		if strings.HasPrefix(strings.TrimSpace(s), "<") { // harness text: <local-command-caveat>, <command-name>…
+			return ""
+		}
 		return s
 	}
 	var parts []struct {
@@ -525,8 +529,11 @@ func lastSegment(p string) string {
 	return p
 }
 
+// wrapperTag matches prompt wrappers such as <USER_REQUEST>; upper-case only, so code like <div> survives.
+var wrapperTag = regexp.MustCompile(`</?[A-Z][A-Z_]*>`)
+
 func oneLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(wrapperTag.ReplaceAllString(s, " ")), " ")
 	if r := []rune(s); len(r) > 90 {
 		return string(r[:89]) + "…"
 	}

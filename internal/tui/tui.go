@@ -1188,7 +1188,7 @@ var (
 	stCursor = lipgloss.NewStyle().Reverse(true)
 	stGroup  = lipgloss.NewStyle().Bold(true)
 	stDim    = lipgloss.NewStyle().Faint(true)
-	stWarn   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	stWarn   = lipgloss.NewStyle().Foreground(lipgloss.Color("#e6aa3e"))
 	stHelp   = lipgloss.NewStyle().Faint(true)
 	stBox    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
 )
@@ -1249,8 +1249,8 @@ func (m model) View() string {
 		}
 		body := fmt.Sprintf("You are about to delete this conversation from local storage:\n\n  Title:    %s\n  Tool:     %s\n  OS/Path:  %s/%s — %s\n  Messages: %d   Size: %s\n\nThis removes the conversation data from this machine.\nContinue to final confirmation? [y/n]",
 			it.Title, AppName(it.Profile), m.osInfo.OS, m.osInfo.PrettyLabel, p, it.MessageCount, human(it.Size))
-		head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214")).Render("⚠ Warning 1 of 2 — Delete Session?")
-		b.WriteString(stBox.BorderForeground(lipgloss.Color("214")).Width(w).Render(head + "\n\n" + body))
+		head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#e6aa3e")).Render("⚠ Warning 1 of 2 — Delete Session?")
+		b.WriteString(stBox.BorderForeground(lipgloss.Color("#e6aa3e")).Width(w).Render(head + "\n\n" + body))
 		return b.String()
 	case m.phase == phDelete2 && m.delTarget != nil:
 		w := m.width - 4
@@ -1260,8 +1260,8 @@ func (m model) View() string {
 		it := m.delTarget
 		body := fmt.Sprintf("FINAL WARNING — THIS ACTION IS IRREVERSIBLE.\n\nSession %q (%s) will be permanently deleted and CANNOT be recovered unless you have a backup archive.\n\nType DELETE and press Enter to confirm, or Esc to cancel:\n\n  > %s▏",
 			it.Title, AppName(it.Profile), m.delInput)
-		head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203")).Render("✖ Warning 2 of 2 — Irreversible Permanent Deletion")
-		b.WriteString(stBox.BorderForeground(lipgloss.Color("203")).Width(w).Render(head + "\n\n" + body))
+		head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#ff7e78")).Render("✖ Warning 2 of 2 — Irreversible Permanent Deletion")
+		b.WriteString(stBox.BorderForeground(lipgloss.Color("#ff7e78")).Width(w).Render(head + "\n\n" + body))
 		return b.String()
 	case m.phase == phEditDest:
 		b.WriteString("  Backup destination folder (~ supported, tab completes):\n\n  path: " + m.typed + "▏\n")
