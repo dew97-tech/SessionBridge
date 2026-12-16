@@ -1,0 +1,42 @@
+# Rolling "latest" release: every push to main rebuilds the binaries that
+# `sessionbridge update` downloads on machines without a git clone.
+# The release notes start with the full commit SHA; the updater compares it with its own build.
+name: latest-release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: latest-release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+      - name: Build
+        run: |
+          mkdir -p out
+          for t in linux/amd64 linux/arm64 windows/amd64; do
+            os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=.exe
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "out/sessionbridge-$os-$arch$ext" ./cmd/sessionbridge
+          done
+          cd out && sha256sum sessionbridge-* > checksums.txt
+      - name: Publish rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest out/* --target "$GITHUB_SHA" --title "Latest build from main" \
+            --notes "$GITHUB_SHA"$'\n\n'"Built automatically from main. Run 'sessionbridge update' or click Update & relaunch in the app."

@@ -115,12 +115,25 @@ sessionbridge clean    [--older-than 7d] [--yes]            # prune old quaranti
 sessionbridge history  [--limit 30]                         # show operation history
 sessionbridge doctor                                        # check OS, roots, running processes, and HostTier VPC
 sessionbridge run      PRESET                               # run a named preset from config.json
-sessionbridge sync     [--yes] [--push-only] [--pull-only]  # pull newer VPC sessions & push local changes
+sessionbridge sync     [--yes] [--confirm] [--push-only] [--pull-only]  # pull newer VPC sessions & push only changed ones; --confirm asks in a desktop popup first
 sessionbridge pathmap  sync                                 # merge Windows <-> Linux PathMap with HostTier VPC
-sessionbridge autosync status | install [--every 30m] | uninstall  # manage background auto-push timer
+sessionbridge autosync status | install [--every 30m] | uninstall  # background timer: asks in a popup, then uploads changed sessions
 sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME
 sessionbridge install-desktop                               # register desktop launcher entry
+sessionbridge update [--check]                              # get the latest main: git pull + build, or download the latest release
+sessionbridge version                                       # this build's version and commit
 ```
+
+## Updating and relaunching
+
+The app opens on **Home**: one status line, one **Sync now** button, and the chats on this computer. First-time users get a short **Set up your server** guide (address, username, password, Test). Everything else lives under **Advanced**.
+
+- **Check for updates** (sidebar, under the version) looks at GitHub `main` only when you click it. If a newer build exists, **Update & relaunch** appears in the top bar.
+  - From a git clone: it refuses (and says why) unless the clone is on `main` with no unsaved changes, then runs `git pull --ff-only` and `go build`.
+  - Without a clone: it downloads `sessionbridge-<os>-<arch>` from the rolling `latest` GitHub Release and checks it against `checksums.txt`. `.github/workflows/release.yml` rebuilds that release on every push to `main`.
+- Updates install one copy, `~/.local/bin/sessionbridge` (Windows: `%LOCALAPPDATA%\SessionBridge\sessionbridge.exe`), and re-point the app launcher and background auto-sync to it.
+- **Settings → App → Relaunch** restarts the app in a fresh window on the same screen.
+- First install on a new machine with Go: clone the repo on `main`, then run `go run ./cmd/sessionbridge update`.
 
 Conflict policies (`--on-conflict`): `smart` (default: SHA-256 identical skip + semantic UTC timestamp + turn/step guardrail), `keep-newer`, `keep-richer`, `skip-existing`, `prefer-archive`.
 
@@ -130,6 +143,8 @@ Configure your HostTier KVM VPC IP, SSH port (`22`), username, and password (or 
 
 Profiles: `claude-desktop`, `claude-code`, `antigravity`, `antigravity-ide`, `antigravity-cli`.
 
+- `sync` skips pulling sessions for an app that is running (and says so) instead of failing; everything else still syncs. Close the app and sync again to include it.
+- VPS retention (`keep latest N`) only deletes an older archive when every session in it has an equal-or-newer copy in a kept archive, so one OS's pushes never evict the other OS's only copy.
 - `restore` without `--yes` only prints the plan. Nothing changes until you add `--yes`.
 - `--profile` restores **whole apps**. This is a clean restore: the selected files end up exactly as in the archive, after a full safety backup. It works on the **same OS only**.
 - `--session` restores **only those conversations**, adding or updating, and works across OSes. `--to FOLDER` sends them all to one project folder.

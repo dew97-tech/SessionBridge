@@ -396,7 +396,16 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 		byArch := map[string][]string{}
 		var archOrder []string
 		targetsByArch := map[string]map[string]string{}
+		// Restore refuses while an app runs; skip just that app's sessions so the rest still syncs.
+		busy := map[string]int{}
+		for _, a := range st.RunningApps {
+			busy[a] = 0
+		}
 		for _, d := range st.RemoteNewer {
+			if _, ok := busy[d.Profile]; ok {
+				busy[d.Profile]++
+				continue
+			}
 			explicitTarget := ""
 			if req.Targets != nil {
 				explicitTarget = req.Targets[d.Key]
@@ -415,6 +424,11 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 				targetsByArch[d.ArchiveName][d.Key] = explicitTarget
 			} else if d.TargetPath != "" {
 				targetsByArch[d.ArchiveName][d.Key] = d.TargetPath
+			}
+		}
+		for _, a := range st.RunningApps {
+			if n := busy[a]; n > 0 {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("skipped pulling %d %s session(s) because it is running: close it and sync again", n, a))
 			}
 		}
 		for _, archName := range archOrder {
@@ -442,8 +456,14 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 	// Push if any local session is missing or newer on this machine (or explicit sessions were chosen).
 	if req.Push && (len(st.LocalNewer) > 0 || len(req.Sessions) > 0) {
 		verify := true
+		sessions := req.Sessions
+		if len(sessions) == 0 { // upload only what changed; status reads each session's latest copy across all VPC archives
+			for _, d := range st.LocalNewer {
+				sessions = append(sessions, d.Key)
+			}
+		}
 		bsum, berr := s.RunBackup(ctx, BackupRequest{
-			Sessions: req.Sessions,
+			Sessions: sessions,
 			Verify:   &verify,
 			Upload:   true,
 		}, prog)

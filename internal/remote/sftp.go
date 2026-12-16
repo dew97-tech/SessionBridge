@@ -506,26 +506,75 @@ func (c *Client) Delete(ctx context.Context, remoteName string) error {
 	return nil
 }
 
+// enforceRetention removes old archives beyond keep, but only ones whose sessions all have an
+// equal-or-newer copy in a surviving archive. Count-only pruning deleted the other OS's sessions.
 func enforceRetention(fc *sftp.Client, remoteDir string, keep int) {
 	entries, err := fc.ReadDir(remoteDir)
 	if err != nil {
 		return
 	}
-	var archs []os.FileInfo
+	sidecars := map[string]os.FileInfo{}
 	for _, e := range entries {
-		if !e.IsDir() && (strings.HasSuffix(e.Name(), archive.Ext) || strings.HasSuffix(e.Name(), archive.Ext+EncryptedExt)) {
-			archs = append(archs, e)
+		if strings.HasSuffix(e.Name(), ".manifest.json") {
+			sidecars[e.Name()] = e
 		}
 	}
-	if len(archs) <= keep {
-		return
+	var archs []retainItem
+	for _, e := range entries {
+		if e.IsDir() || !(strings.HasSuffix(e.Name(), archive.Ext) || strings.HasSuffix(e.Name(), archive.Ext+EncryptedExt)) {
+			continue
+		}
+		it := retainItem{Name: e.Name(), Time: e.ModTime()}
+		sc := archive.SidecarPath(strings.TrimSuffix(e.Name(), EncryptedExt))
+		if info, ok := sidecars[sc]; ok {
+			it.Manifest = fetchCachedSidecar(fc, path.Join(remoteDir, sc), "", sc, info)
+		}
+		archs = append(archs, it)
 	}
-	sort.Slice(archs, func(i, j int) bool { return archs[i].ModTime().After(archs[j].ModTime()) })
-	for _, old := range archs[keep:] {
-		_ = fc.Remove(path.Join(remoteDir, old.Name()))
-		baseName := strings.TrimSuffix(old.Name(), EncryptedExt)
-		_ = fc.Remove(path.Join(remoteDir, archive.SidecarPath(baseName)))
+	for _, name := range prunable(archs, keep) {
+		_ = fc.Remove(path.Join(remoteDir, name))
+		_ = fc.Remove(path.Join(remoteDir, archive.SidecarPath(strings.TrimSuffix(name, EncryptedExt))))
 	}
+}
+
+type retainItem struct {
+	Name     string
+	Time     time.Time
+	Manifest *archive.Manifest // nil: contents unknown, never pruned
+}
+
+// prunable returns archives beyond the newest keep whose every session is covered by a surviving archive.
+func prunable(archs []retainItem, keep int) []string {
+	if keep <= 0 || len(archs) <= keep {
+		return nil
+	}
+	sort.Slice(archs, func(i, j int) bool { return archs[i].Time.After(archs[j].Time) })
+	best := map[string]time.Time{} // newest Updated per session key among survivors
+	survive := func(m *archive.Manifest) {
+		for _, se := range m.Sessions {
+			if se.Updated.After(best[se.Key]) {
+				best[se.Key] = se.Updated
+			}
+		}
+	}
+	var out []string
+	for i, a := range archs {
+		if a.Manifest == nil {
+			continue
+		}
+		covered := i >= keep
+		for _, se := range a.Manifest.Sessions {
+			if b, ok := best[se.Key]; covered && (!ok || b.Before(se.Updated)) {
+				covered = false
+			}
+		}
+		if covered {
+			out = append(out, a.Name)
+		} else {
+			survive(a.Manifest)
+		}
+	}
+	return out
 }
 
 func verifyOrRecordHostKey(knownHostsPath, host string, key ssh.PublicKey) error {

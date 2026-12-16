@@ -677,6 +677,7 @@ func (s *Service) PreflightRestore(req RestoreRequest) (*restore.PreflightReport
 		Targets:   req.Targets,
 		PathMap:   cfg.PathMap,
 		Overrides: cfg.Overrides,
+		Procs:     s.procsLister,
 	})
 }
 
@@ -720,6 +721,7 @@ func (s *Service) runRestore(req RestoreRequest, prog progress.Func) (*RestoreSu
 		Yes:             !req.DryRun,
 		SafetyDest:      filepath.Join(cfg.Dest, "pre-restore"),
 		Overrides:       cfg.Overrides,
+		Procs:           s.procsLister,
 		Progress:        prog,
 		Log:             &buf,
 	})

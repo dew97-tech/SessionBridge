@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -23,6 +24,7 @@ import (
 	"sessionbridge/internal/progress"
 	"sessionbridge/internal/restore"
 	"sessionbridge/internal/tui"
+	"sessionbridge/internal/update"
 )
 
 const usage = `sessionbridge ` + backup.ToolVersion + ` — back up, restore, and sync local AI-app state
@@ -41,10 +43,12 @@ usage:
   sessionbridge history  [--limit 30]               show past backup/restore/verify/rollback operations
   sessionbridge doctor                              check OS, app folders, running processes, and HostTier VPC
   sessionbridge run      PRESET                     run a named backup preset from config.json
-  sessionbridge sync     [--yes] [--push-only] [--pull-only] [--json]  pull newer & push local sessions with HostTier VPC
+  sessionbridge sync     [--yes] [--confirm] [--push-only] [--pull-only] [--json]  pull newer & push local sessions with HostTier VPC
   sessionbridge pathmap  sync                       merge Windows <-> Linux pathmap entries with HostTier VPC
   sessionbridge autosync status | install [--every 30m] | uninstall   manage automatic background VPC uploads
   sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME
+  sessionbridge update [--check]                    pull GitHub main (git clone) or download the latest release, install, and re-point launcher + auto-sync
+  sessionbridge version                             show this build's version and commit
   sessionbridge install-desktop                     create an Omarchy .desktop launcher or Windows Start Menu shortcut
 
 conflict policies: smart (default), keep-newer, keep-richer, skip-existing, prefer-archive
@@ -88,6 +92,10 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && (args[0] == "--version" || args[0] == "version") {
+		fmt.Println("sessionbridge", update.Current().Short())
+		return nil
+	}
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
 		fmt.Printf(usage, config.DefaultPath())
 		return nil
@@ -152,6 +160,8 @@ func run(args []string) error {
 	limit := fs.Int("limit", 30, "history: max entries to show")
 	pushOnly := fs.Bool("push-only", false, "sync: only upload local newer/missing sessions")
 	pullOnly := fs.Bool("pull-only", false, "sync: only pull remote newer/missing sessions")
+	check := fs.Bool("check", false, "update: only report whether a newer build exists")
+	confirm := fs.Bool("confirm", false, "sync: ask with a desktop popup before changing anything (no answer = skip)")
 	every := fs.Duration("every", 30*time.Minute, "autosync install: interval between background uploads")
 
 	pos, err := parse(fs, args)
@@ -386,11 +396,13 @@ func run(args []string) error {
 	case "remote":
 		return runRemote(svc, pos)
 	case "sync":
-		return runSync(svc, *yes, *pushOnly, *pullOnly, *asJSON)
+		return runSync(svc, *yes, *pushOnly, *pullOnly, *confirm, *asJSON)
 	case "pathmap":
 		return runPathMap(svc, pos)
 	case "autosync":
 		return runAutoSync(svc, pos, *every)
+	case "update":
+		return runUpdate(svc, *check)
 	case "install-desktop":
 		p, err := gui.InstallDesktop("")
 		if err != nil {
@@ -484,13 +496,20 @@ func runRemote(svc *app.Service, pos []string) error {
 	}
 }
 
-func runSync(svc *app.Service, apply, pushOnly, pullOnly, asJSON bool) error {
+func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) error {
 	if pushOnly && pullOnly {
 		return errors.New("cannot set both --push-only and --pull-only")
 	}
 	pull, push := !pushOnly, !pullOnly
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
+
+	if apply && confirm {
+		ok, err := confirmSync(ctx, svc, pull, push)
+		if err != nil || !ok {
+			return err
+		}
+	}
 
 	res, err := svc.RunSync(ctx, app.SyncRequest{
 		Pull:   pull,
@@ -523,7 +542,7 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, asJSON bool) error {
 			fmt.Printf("    push  %-22s %-32s (%s)\n", d.Key, d.Title, d.Reason)
 		}
 		if len(st.RunningApps) > 0 {
-			fmt.Printf("\n  Warning: running apps must be closed to pull: %s\n", strings.Join(st.RunningApps, ", "))
+			fmt.Printf("\n  Note: these apps are running, so their sessions will be skipped on pull (close them to include): %s\n", strings.Join(st.RunningApps, ", "))
 		}
 		if st.InSync {
 			fmt.Println("\nAlready in sync with HostTier VPC.")
@@ -541,6 +560,80 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, asJSON bool) error {
 	for _, w := range res.Warnings {
 		fmt.Println("  WARN:", w)
 	}
+	return nil
+}
+
+// confirmSync asks the user in a desktop popup; it returns false (and changes nothing) unless they press Sync.
+func confirmSync(ctx context.Context, svc *app.Service, pull, push bool) (bool, error) {
+	dry, err := svc.RunSync(ctx, app.SyncRequest{Pull: pull, Push: push, DryRun: true}, nil)
+	if err != nil {
+		return false, err
+	}
+	st := dry.StatusBefore
+	nPull, nPush := 0, 0
+	if pull {
+		for _, d := range st.RemoteNewer {
+			if !d.NeedsMap && !slices.Contains(st.RunningApps, d.Profile) {
+				nPull++
+			}
+		}
+	}
+	if push {
+		nPush = len(st.LocalNewer)
+	}
+	if nPull+nPush == 0 {
+		fmt.Println("Already in sync with HostTier VPC; nothing to confirm.")
+		return false, nil
+	}
+	var parts []string
+	if nPull > 0 {
+		parts = append(parts, fmt.Sprintf("download %d newer session(s) from your VPS", nPull))
+	}
+	if nPush > 0 {
+		parts = append(parts, fmt.Sprintf("upload %d changed session(s) to your VPS", nPush))
+	}
+	body := "SessionBridge wants to " + strings.Join(parts, " and ") + ". Skip or ignore to cancel."
+	ok, err := gui.Confirm("Sync chat sessions?", body)
+	if err != nil {
+		return false, fmt.Errorf("could not ask for confirmation, nothing was synced: %w", err)
+	}
+	if !ok {
+		fmt.Println("Sync skipped: not confirmed in the popup. Nothing was changed.")
+	}
+	return ok, nil
+}
+
+func runUpdate(svc *app.Service, checkOnly bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	st, err := update.Check(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("running %s (%s install", st.Current.Short(), st.Mode)
+	if st.Dir != "" {
+		fmt.Printf(" from %s", st.Dir)
+	}
+	fmt.Println(")")
+	if !st.Available {
+		fmt.Println("You already have the latest build from main.")
+		return nil
+	}
+	fmt.Printf("A newer build is on main (%.7s).\n", st.Latest)
+	if st.Blocked != "" {
+		return errors.New(st.Blocked)
+	}
+	if checkOnly {
+		return nil
+	}
+	exe, err := update.Apply(ctx, cliProgress())
+	if err != nil {
+		return err
+	}
+	if err := gui.Repoint(svc, exe); err != nil {
+		return err
+	}
+	fmt.Printf("Installed %s; the app launcher and auto-sync now use it.\n", exe)
 	return nil
 }
 
