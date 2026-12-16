@@ -313,6 +313,7 @@ func exeName(base string) string {
 func assetName() string { return exeName("sessionbridge-" + runtime.GOOS + "-" + runtime.GOARCH) }
 
 type release struct {
+	Target string `json:"target_commitish"` // the workflow publishes with --target <full SHA>
 	Body   string `json:"body"`
 	Assets []struct {
 		Name string `json:"name"`
@@ -320,8 +321,12 @@ type release struct {
 	} `json:"assets"`
 }
 
-// commit is the full SHA the release workflow writes as the first word of the release notes.
+// commit is the full SHA the release was built from: target_commitish, or else the first word
+// of the notes (how releases before 2026-12-16 recorded it).
 func (r release) commit() string {
+	if len(r.Target) == 40 {
+		return r.Target
+	}
 	f := strings.Fields(r.Body)
 	if len(f) == 0 || len(f[0]) != 40 {
 		return ""

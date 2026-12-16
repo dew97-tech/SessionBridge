@@ -16,7 +16,8 @@ func TestChecksumForAndReleaseCommit(t *testing.T) {
 		t.Fatal("checksumFor parsed wrong")
 	}
 	sha := strings.Repeat("1", 40)
-	if (release{Body: sha + "\nBuilt from main"}).commit() != sha || (release{Body: "notes"}).commit() != "" {
+	if (release{Body: sha + "\nBuilt from main"}).commit() != sha || (release{Body: "notes"}).commit() != "" ||
+		(release{Target: sha, Body: "### What's new"}).commit() != sha || (release{Target: "main", Body: "notes"}).commit() != "" {
 		t.Fatal("release commit parsed wrong")
 	}
 }

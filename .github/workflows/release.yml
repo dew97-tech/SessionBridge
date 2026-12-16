@@ -1,6 +1,7 @@
 # Rolling "latest" release: every push to main rebuilds the binaries that
 # `sessionbridge update` downloads on machines without a git clone.
-# The release notes start with the full commit SHA; the updater compares it with its own build.
+# The updater reads the build's commit from the release target (--target $GITHUB_SHA).
+# The notes still start with the full SHA so builds older than 2026-12-16 keep finding updates.
 name: latest-release
 
 on:
@@ -20,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -33,10 +36,34 @@ jobs:
             GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "out/sessionbridge-$os-$arch$ext" ./cmd/sessionbridge
           done
           cd out && sha256sum sessionbridge-* > checksums.txt
+      - name: Write release notes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # What's new = commits in this push (no merges); a manual run or a rewritten history
+          # falls back to the last 10 commits.
+          range="$BEFORE..$GITHUB_SHA"
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || range="-n 10 $GITHUB_SHA"
+          {
+            echo "$GITHUB_SHA"
+            echo
+            echo "### What's new"
+            git log --no-merges --format='- %s (%h)' $range
+            echo
+            echo "### Downloads"
+            echo "- **Windows (x64):** \`sessionbridge-windows-amd64.exe\`"
+            echo "- **Linux (x64):** \`sessionbridge-linux-amd64\`"
+            echo "- **Linux (ARM64):** \`sessionbridge-linux-arm64\`"
+            echo "- **Checksums:** \`checksums.txt\` (SHA-256)"
+            echo
+            echo "### How to update"
+            echo "- In the app: click **Update & relaunch**."
+            echo "- In a terminal: \`sessionbridge update\`"
+          } > notes.md
+          cat notes.md
       - name: Publish rolling release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest out/* --target "$GITHUB_SHA" --title "Latest build from main" \
-            --notes "$GITHUB_SHA"$'\n\n'"Built automatically from main. Run 'sessionbridge update' or click Update & relaunch in the app."
+          gh release create latest out/* --target "$GITHUB_SHA" --title "Latest build from main" --notes-file notes.md
