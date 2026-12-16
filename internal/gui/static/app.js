@@ -216,7 +216,13 @@ function switchView(name) {
 function applyTheme(theme) {
   document.body.setAttribute('data-theme', theme);
   const btn = document.getElementById('themeBtn');
-  if (btn) btn.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
+  if (btn) {
+    const isLight = theme === 'light';
+    btn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+    const lbl = isLight ? 'Switch to dark theme' : 'Switch to light theme';
+    btn.setAttribute('aria-label', lbl);
+    btn.setAttribute('title', lbl);
+  }
   try { localStorage.setItem('sb-theme', theme); } catch {}
 }
 
@@ -290,13 +296,24 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) pollProcesses();
 });
 
+function setProcPopoverOpen(open) {
+  const badge = document.getElementById('procBadge');
+  const pop = document.getElementById('procPopover');
+  if (!badge || !pop) return;
+  pop.classList.toggle('hidden', !open);
+  badge.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
 function renderProcBadge() {
   const badge = document.getElementById('procBadge');
   const txt = document.getElementById('procBadgeText');
+  const pop = document.getElementById('procPopover');
   const keys = Object.keys(state.running);
+  badge.dataset.count = String(keys.length);
   if (keys.length === 0) {
     badge.className = 'status-chip status-ok';
     txt.textContent = 'All apps closed';
+    badge.title = 'All supported AI apps are closed';
     if (prevRunningCount !== null && prevRunningCount > 0 && !prefersReducedMotion()) {
       badge.classList.add('status-settled');
       clearTimeout(procSettleTimer);
@@ -305,11 +322,55 @@ function renderProcBadge() {
   } else {
     clearTimeout(procSettleTimer);
     badge.className = 'status-chip status-warn';
-    txt.textContent = 'Open: ' + keys.map(appPretty).join(', ');
-    txt.title = txt.textContent;
+    txt.textContent = keys.length === 1 ? `${appPretty(keys[0])} open` : `${keys.length} apps open`;
+    badge.title = 'Open: ' + keys.map(appPretty).join(', ');
+  }
+  if (pop) {
+    if (keys.length === 0) {
+      pop.innerHTML = `
+        <div class="proc-pop-head proc-pop-ok">
+          <span class="status-dot" aria-hidden="true"></span>
+          <strong>All supported AI apps are closed</strong>
+        </div>
+        <p class="proc-pop-note">Safe to restore chats without file locks.</p>`;
+    } else {
+      pop.innerHTML = `
+        <div class="proc-pop-head">
+          <strong>Running apps (${keys.length})</strong>
+        </div>
+        <ul class="proc-pop-list">
+          ${keys.map(k => `<li><span class="tool-dot ${appClass(k)}" aria-hidden="true"></span><span>${esc(appPretty(k))}</span></li>`).join('')}
+        </ul>
+        <p class="proc-pop-note">Close these apps before restoring so their databases aren't locked.</p>`;
+    }
   }
   prevRunningCount = keys.length;
 }
+
+document.getElementById('procBadge').addEventListener('click', e => {
+  e.stopPropagation();
+  const pop = document.getElementById('procPopover');
+  if (!pop) return;
+  setProcPopoverOpen(pop.classList.contains('hidden'));
+});
+
+document.addEventListener('click', e => {
+  const wrap = document.getElementById('procBadgeWrap');
+  const pop = document.getElementById('procPopover');
+  if (!wrap || !pop || pop.classList.contains('hidden')) return;
+  if (!wrap.contains(e.target)) setProcPopoverOpen(false);
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const backdrop = document.getElementById('modalBackdrop');
+  if (backdrop && !backdrop.classList.contains('hidden')) return;
+  const pop = document.getElementById('procPopover');
+  if (pop && !pop.classList.contains('hidden')) {
+    setProcPopoverOpen(false);
+    document.getElementById('procBadge').focus();
+  }
+});
 
 // ---- Accessible Modal (Focus Trap + Restore) & SSE Job Runner
 
@@ -1215,6 +1276,8 @@ function showRestoreStep(step) {
 }
 
 const expandedArchiveRows = new Set();
+const archivePreviewState = new Map();
+const archiveManifestByKey = new Map();
 
 function pathBaseName(p) {
   if (!p) return '';
@@ -1222,70 +1285,177 @@ function pathBaseName(p) {
   return parts.length ? parts[parts.length - 1] : p;
 }
 
-function renderArchivePreviewHTML(mf) {
+function getArchivePreviewState(archKey) {
+  let st = archivePreviewState.get(archKey);
+  if (!st) {
+    st = { app: '', project: '', query: '' };
+    archivePreviewState.set(archKey, st);
+  }
+  return st;
+}
+
+function archiveToolDotsHTML(mf) {
+  if (!mf) return '';
+  const seen = new Set();
+  const list = [];
+  const addProfile = prof => {
+    if (!prof) return;
+    const fam = prof.startsWith('claude') ? 'claude' : 'ag';
+    if (seen.has(fam)) return;
+    seen.add(fam);
+    list.push({
+      cls: fam === 'claude' ? 'app-claude' : 'app-ag',
+      label: fam === 'claude' ? 'Claude' : 'Antigravity',
+    });
+  };
+  for (const s of (mf.sessions || [])) addProfile(s.profile);
+  for (const p of (mf.profiles || [])) addProfile(p.name);
+  if (!list.length) return '';
+  return `<span class="archive-tool-dots">${list.map(t => `<span class="tool-dot ${t.cls}" title="${esc(t.label)}" aria-label="${esc(t.label)}"></span>`).join('')}</span>`;
+}
+
+function computeArchivePreviewParts(archKey, mf) {
+  const sessions = mf.sessions || [];
+  const st = getArchivePreviewState(archKey);
+
+  const appCounts = new Map();
+  for (const s of sessions) {
+    appCounts.set(s.profile, (appCounts.get(s.profile) || 0) + 1);
+  }
+  if (st.app && !appCounts.has(st.app)) st.app = '';
+
+  const pillsHTML = [
+    `<button class="arch-filter-pill${st.app === '' ? ' active' : ''}" type="button" data-app="">All <span class="num">${sessions.length}</span></button>`,
+    ...Array.from(appCounts.entries()).map(([prof, cnt]) => {
+      const cls = appClass(prof);
+      return `<button class="arch-filter-pill${st.app === prof ? ' active' : ''}" type="button" data-app="${esc(prof)}"><span class="tool-dot ${cls}" aria-hidden="true"></span><span>${esc(appPretty(prof))}</span><span class="num">${cnt}</span></button>`;
+    }),
+  ].join('');
+
+  const q = (st.query || '').trim().toLowerCase();
+  const appAndQuerySessions = [];
+  const projMap = new Map();
+  const allProjKeys = new Set();
+
+  for (const s of sessions) {
+    const proj = s.project || pathBaseName(s.project_path) || 'Workspace / Global';
+    const projKey = `${s.profile}::${proj}`;
+    allProjKeys.add(projKey);
+    if (st.app && s.profile !== st.app) continue;
+    if (q) {
+      const hay = `${s.title || ''}\n${s.id || ''}\n${proj}\n${appPretty(s.profile)}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    appAndQuerySessions.push({ s, proj, projKey });
+    let g = projMap.get(projKey);
+    if (!g) {
+      g = { key: projKey, profile: s.profile, project: proj, count: 0, latest: 0 };
+      projMap.set(projKey, g);
+    }
+    g.count += 1;
+    const t = s.updated ? new Date(s.updated).getTime() : 0;
+    if (t > g.latest) g.latest = t;
+  }
+
+  const projects = Array.from(projMap.values()).sort((a, b) => (b.count - a.count) || (b.latest - a.latest) || a.project.localeCompare(b.project));
+  if (st.project && !projMap.has(st.project)) st.project = '';
+
+  const railHTML = [
+    `<button class="arch-proj-btn${st.project === '' ? ' active' : ''}" type="button" data-proj=""><span class="arch-proj-name">All projects</span><span class="arch-proj-count num">${appAndQuerySessions.length}</span></button>`,
+    ...projects.map(g => `<button class="arch-proj-btn${st.project === g.key ? ' active' : ''}" type="button" data-proj="${esc(g.key)}" title="${esc(appPretty(g.profile) + ' · ' + g.project)}"><span class="tool-dot ${appClass(g.profile)}" aria-hidden="true"></span><span class="arch-proj-name">${esc(g.project)}</span><span class="arch-proj-count num">${g.count}</span></button>`),
+  ].join('');
+
+  const visibleSessions = st.project
+    ? appAndQuerySessions.filter(x => x.projKey === st.project)
+    : appAndQuerySessions;
+
+  visibleSessions.sort((a, b) => {
+    const ta = a.s.updated ? new Date(a.s.updated).getTime() : 0;
+    const tb = b.s.updated ? new Date(b.s.updated).getTime() : 0;
+    return tb - ta;
+  });
+
+  const showProjTag = st.project === '';
+  let listHTML = '';
+  if (!visibleSessions.length) {
+    listHTML = '<div class="arch-chat-empty muted">No matching chats in this filter.</div>';
+  } else {
+    listHTML = visibleSessions.map(({ s, proj }) => {
+      const title = s.title || s.id || '(Untitled)';
+      const updated = s.updated ? fmtDate(s.updated) : '';
+      return `<div class="arch-chat-row">
+        <span class="tool-dot ${appClass(s.profile)}" aria-hidden="true"></span>
+        <span class="arch-chat-title" title="${esc(title)}">${esc(title)}</span>
+        ${showProjTag ? `<span class="arch-chat-proj" title="${esc(proj)}">${esc(proj)}</span>` : ''}
+        <span class="arch-chat-meta num">${updated ? `<span>${esc(updated)}</span>` : ''}<span>${fmtSize(s.size || 0)}</span></span>
+      </div>`;
+    }).join('');
+  }
+
+  return {
+    pillsHTML,
+    railHTML,
+    listHTML,
+    projectCount: allProjKeys.size,
+    chatCount: sessions.length,
+  };
+}
+
+function renderArchivePreviewHTML(archKey, mf, isRemote) {
   if (!mf) {
-    return '<div class="archive-preview muted">Preview is unavailable until this archive is downloaded or scanned locally.</div>';
+    return '<div class="archive-drawer-empty muted">Preview is unavailable until this archive is downloaded or scanned locally.</div>';
   }
   const sessions = mf.sessions || [];
+  const profiles = (mf.profiles || []).map(p => appPretty(p.name));
+  if (!sessions.length) {
+    return `<div class="archive-drawer-empty muted">Whole-profile backup covering ${esc(profiles.join(', ') || 'configured tools')}.</div>`;
+  }
+
+  const st = getArchivePreviewState(archKey);
   const host = mf.host || 'Unknown device';
   const os = mf.os || '';
   const arch = mf.arch ? ` (${mf.arch})` : '';
-  const created = fmtDate(mf.created_utc);
-  const profiles = (mf.profiles || []).map(p => appPretty(p.name));
+  const parts = computeArchivePreviewParts(archKey, mf);
 
-  let bodyHTML = '';
-  if (!sessions.length) {
-    bodyHTML = `<div class="muted">Whole-profile backup covering ${esc(profiles.join(', ') || 'configured tools')}.</div>`;
-  } else {
-    const groups = new Map();
-    for (const s of sessions) {
-      const proj = s.project || pathBaseName(s.project_path) || '(Workspace / Global)';
-      const gk = `${s.profile}::${proj}`;
-      let g = groups.get(gk);
-      if (!g) {
-        g = { profile: s.profile, project: proj, items: [] };
-        groups.set(gk, g);
-      }
-      g.items.push(s);
-    }
-    bodyHTML = `<div class="archive-preview-groups">${Array.from(groups.values()).map(g => `
-      <div class="archive-preview-group">
-        <div class="archive-preview-group-head">
-          <span class="tag ${appClass(g.profile)}">${esc(appPretty(g.profile))}</span>
-          <span class="archive-preview-proj" title="${esc(g.project)}">${esc(g.project)}</span>
-          <span class="muted num">(${g.items.length})</span>
-        </div>
-        <ul class="archive-preview-sessions">
-          ${g.items.map(s => `
-            <li>
-              <span class="archive-preview-title" title="${esc(s.title || s.id)}">${esc(s.title || s.id || '(Untitled)')}</span>
-              <span class="muted num">${fmtSize(s.size || 0)}</span>
-            </li>
-          `).join('')}
-        </ul>
-      </div>
-    `).join('')}</div>`;
-  }
-
-  return `<div class="archive-preview">
-    <div class="archive-preview-meta">
-      <span><strong>Device:</strong> ${esc(host)} · ${esc(os + arch)}</span>
-      <span><strong>Created:</strong> ${esc(created || '—')}</span>
-      <span><strong>Conversations:</strong> <span class="num">${sessions.length}</span></span>
+  return `
+    <div class="archive-drawer-bar">
+      <div class="archive-filter-pills" role="group" aria-label="Filter archive by app">${parts.pillsHTML}</div>
+      <input type="search" class="archive-drawer-search" value="${esc(st.query)}" placeholder="Filter chats or projects…" aria-label="Filter chats in archive">
     </div>
-    ${bodyHTML}
-  </div>`;
+    <div class="archive-explorer">
+      <div class="archive-proj-rail" role="listbox" aria-label="Projects in archive">${parts.railHTML}</div>
+      <div class="archive-chat-list">${parts.listHTML}</div>
+    </div>
+    <div class="archive-drawer-foot">
+      <span class="archive-drawer-summary muted num">Device: <strong>${esc(host)}</strong> · ${esc(os + arch)} · ${parts.projectCount} ${parts.projectCount === 1 ? 'project' : 'projects'} · ${parts.chatCount} ${parts.chatCount === 1 ? 'chat' : 'chats'}</span>
+      <button class="btn btn-sm btn-secondary drawer-open-btn" type="button"><span>${isRemote ? 'Download & Open' : 'Open for Restore'}</span>${ICO.arrowRight}</button>
+    </div>`;
+}
+
+function refreshArchiveDrawerInPlace(itemEl) {
+  const key = itemEl.dataset.archKey;
+  const mf = archiveManifestByKey.get(key);
+  if (!mf || !mf.sessions || !mf.sessions.length) return;
+  const parts = computeArchivePreviewParts(key, mf);
+  const pillsEl = itemEl.querySelector('.archive-filter-pills');
+  const railEl = itemEl.querySelector('.archive-proj-rail');
+  const listEl = itemEl.querySelector('.archive-chat-list');
+  if (pillsEl) pillsEl.innerHTML = parts.pillsHTML;
+  if (railEl) railEl.innerHTML = parts.railHTML;
+  if (listEl) listEl.innerHTML = parts.listHTML;
 }
 
 function wireArchiveExpandRows(wrap) {
-  wrap.querySelectorAll('tr.archive-main-row').forEach(tr => {
-    const key = tr.dataset.archKey;
-    const btn = tr.querySelector('.btn-expand-row');
-    const detail = tr.nextElementSibling;
+  wrap.querySelectorAll('.archive-item').forEach(itemEl => {
+    const key = itemEl.dataset.archKey;
+    const row = itemEl.querySelector('.archive-row');
+    const btn = itemEl.querySelector('.btn-expand-row');
+    const drawer = itemEl.querySelector('.archive-drawer');
     const toggle = () => {
-      const opening = detail.classList.contains('hidden');
-      detail.classList.toggle('hidden', !opening);
+      const opening = !itemEl.classList.contains('is-open');
+      itemEl.classList.toggle('is-open', opening);
       if (btn) btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      if (drawer) drawer.setAttribute('aria-hidden', opening ? 'false' : 'true');
       if (opening) expandedArchiveRows.add(key);
       else expandedArchiveRows.delete(key);
     };
@@ -1295,10 +1465,51 @@ function wireArchiveExpandRows(wrap) {
         toggle();
       };
     }
-    tr.onclick = e => {
-      if (e.target.closest('button, a, input, label')) return;
-      toggle();
-    };
+    if (row) {
+      row.onclick = e => {
+        if (e.target.closest('button, a, input, label')) return;
+        toggle();
+      };
+    }
+
+    const pillsEl = itemEl.querySelector('.archive-filter-pills');
+    if (pillsEl) {
+      pillsEl.addEventListener('click', e => {
+        const pill = e.target.closest('.arch-filter-pill');
+        if (!pill) return;
+        const st = getArchivePreviewState(key);
+        st.app = pill.dataset.app || '';
+        refreshArchiveDrawerInPlace(itemEl);
+      });
+    }
+
+    const railEl = itemEl.querySelector('.archive-proj-rail');
+    if (railEl) {
+      railEl.addEventListener('click', e => {
+        const pBtn = e.target.closest('.arch-proj-btn');
+        if (!pBtn) return;
+        const st = getArchivePreviewState(key);
+        st.project = pBtn.dataset.proj || '';
+        refreshArchiveDrawerInPlace(itemEl);
+      });
+    }
+
+    const searchInp = itemEl.querySelector('.archive-drawer-search');
+    if (searchInp) {
+      searchInp.addEventListener('input', () => {
+        const st = getArchivePreviewState(key);
+        st.query = searchInp.value;
+        refreshArchiveDrawerInPlace(itemEl);
+      });
+    }
+
+    const drawerOpenBtn = itemEl.querySelector('.drawer-open-btn');
+    if (drawerOpenBtn) {
+      drawerOpenBtn.addEventListener('click', () => {
+        const rowPrimary = itemEl.querySelector('.open-loc-btn, .dl-rem-btn');
+        if (rowPrimary) rowPrimary.click();
+      });
+    }
   });
 }
 
@@ -1354,7 +1565,8 @@ function openDeleteLocalArchiveModal(a) {
 
 async function loadArchives() {
   const wrap = document.getElementById('archivesList');
-  wrap.innerHTML = '<p class="muted">Loading archives…</p>';
+  wrap.innerHTML = '<div class="archive-loading muted">Loading archives…</div>';
+  archiveManifestByKey.clear();
   try {
     if (state.restoreSource === 'local') {
       const dest = document.getElementById('backupDestInput').value.trim() || state.config.dest;
@@ -1368,24 +1580,52 @@ async function loadArchives() {
         );
         return;
       }
-      wrap.innerHTML = `<table class="tbl"><thead><tr><th>Created</th><th>Source</th><th>Sessions</th><th>Size</th><th>Archive</th><th>Actions</th></tr></thead><tbody>` +
-        state.localArchives.map((a, idx) => {
-          const archKey = a.path || a.name;
-          const isOpen = expandedArchiveRows.has(archKey);
-          return `<tr class="archive-main-row" data-arch-key="${esc(archKey)}">
-            <td data-label="Created"><div class="archive-date-cell"><button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button><span>${fmtDate(a.manifest.created_utc)}</span></div></td>
-            <td data-label="Source">${esc(a.manifest.host)} / ${esc(a.manifest.os)}</td>
-            <td data-label="Sessions">${a.sessions}</td>
-            <td data-label="Size">${fmtSize(a.size)}</td>
-            <td data-label="Archive"><div class="archive-file-cell"><code title="${esc(a.rel || a.name)}">${esc(a.rel || a.name)}</code>${a.verified ? '<span class="tag tag-ok">Verified</span>' : ''}${a.on_vps ? '<span class="tag tag-accent">On server</span>' : ''}</div></td>
-            <td data-label="Actions"><div class="cell-actions">
-              <button class="btn btn-sm btn-secondary verify-loc-btn" type="button" data-idx="${idx}">Verify</button>
+      const rowsHTML = state.localArchives.map((a, idx) => {
+        const archKey = a.path || a.name;
+        const isOpen = expandedArchiveRows.has(archKey);
+        const mf = a.manifest || {};
+        archiveManifestByKey.set(archKey, mf);
+        const shortName = pathBaseName(a.rel || a.name);
+        return `<div class="archive-item${isOpen ? ' is-open' : ''}" data-arch-key="${esc(archKey)}">
+          <div class="archive-row">
+            <button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button>
+            <div class="archive-col-main">
+              <div class="archive-main-top">
+                <span class="archive-date num">${fmtDate(mf.created_utc)}</span>
+                ${a.verified ? '<span class="tag tag-ok">Verified</span>' : ''}
+                ${a.on_vps ? '<span class="tag tag-accent">On server</span>' : ''}
+              </div>
+              <code class="archive-filename" title="${esc(a.rel || a.name)}">${esc(shortName)}</code>
+            </div>
+            <div class="archive-col-source">
+              <span class="archive-source-host">${esc(mf.host || '—')}</span>
+              <span class="archive-source-sub muted">${esc(mf.os || '')}${archiveToolDotsHTML(mf)}</span>
+            </div>
+            <div class="archive-col-chats num" data-label="Chats">${a.sessions}</div>
+            <div class="archive-col-size num" data-label="Size">${fmtSize(a.size)}</div>
+            <div class="archive-col-actions">
+              <button class="btn btn-sm btn-ghost verify-loc-btn" type="button" data-idx="${idx}">Verify</button>
               <button class="btn btn-sm btn-primary open-loc-btn" type="button" data-idx="${idx}"><span>Open</span>${ICO.arrowRight}</button>
-              <button class="btn btn-sm btn-ghost del-loc-btn" type="button" data-idx="${idx}">Delete</button>
-            </div></td>
-          </tr>
-          <tr class="archive-detail-row${isOpen ? '' : ' hidden'}"><td colspan="6">${renderArchivePreviewHTML(a.manifest)}</td></tr>`;
-        }).join('') + '</tbody></table>';
+              <button class="btn btn-sm btn-ghost btn-danger-ghost del-loc-btn" type="button" data-idx="${idx}">Delete</button>
+            </div>
+          </div>
+          <div class="archive-drawer" aria-hidden="${isOpen ? 'false' : 'true'}">
+            <div class="archive-drawer-inner">${renderArchivePreviewHTML(archKey, mf, false)}</div>
+          </div>
+        </div>`;
+      }).join('');
+
+      wrap.innerHTML = `<div class="archive-list">
+        <div class="archive-list-head">
+          <span></span>
+          <span>Archive</span>
+          <span>Source</span>
+          <span class="num-col">Chats</span>
+          <span class="num-col">Size</span>
+          <span class="act-col">Actions</span>
+        </div>
+        ${rowsHTML}
+      </div>`;
       wireArchiveExpandRows(wrap);
       wrap.querySelectorAll('.verify-loc-btn').forEach(b => {
         b.onclick = () => {
@@ -1414,23 +1654,50 @@ async function loadArchives() {
       );
       return;
     }
-    wrap.innerHTML = `<table class="tbl"><thead><tr><th>Modified</th><th>Source</th><th>Sessions</th><th>Size</th><th>File</th><th>Actions</th></tr></thead><tbody>` +
-      state.remoteArchives.map((a, idx) => {
-        const archKey = 'vps:' + a.name;
-        const isOpen = expandedArchiveRows.has(archKey);
-        return `<tr class="archive-main-row" data-arch-key="${esc(archKey)}">
-          <td data-label="Modified"><div class="archive-date-cell"><button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button><span>${fmtDate(a.manifest ? a.manifest.created_utc : a.mod_time)}</span></div></td>
-          <td data-label="Source">${a.manifest ? esc(a.manifest.host + ' / ' + a.manifest.os) : '—'}</td>
-          <td data-label="Sessions">${a.manifest && a.manifest.sessions ? a.manifest.sessions.length : '?'}</td>
-          <td data-label="Size">${fmtSize(a.size)}</td>
-          <td data-label="File"><div class="archive-file-cell"><code title="${esc(a.name)}">${esc(a.name)}</code>${a.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : ''}</div></td>
-          <td data-label="Actions"><div class="cell-actions">
+    const rowsHTML = state.remoteArchives.map((a, idx) => {
+      const archKey = 'vps:' + a.name;
+      const isOpen = expandedArchiveRows.has(archKey);
+      const mf = a.manifest || null;
+      if (mf) archiveManifestByKey.set(archKey, mf);
+      const shortName = pathBaseName(a.name);
+      return `<div class="archive-item${isOpen ? ' is-open' : ''}" data-arch-key="${esc(archKey)}">
+        <div class="archive-row">
+          <button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button>
+          <div class="archive-col-main">
+            <div class="archive-main-top">
+              <span class="archive-date num">${fmtDate(mf ? mf.created_utc : a.mod_time)}</span>
+              ${a.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : ''}
+            </div>
+            <code class="archive-filename" title="${esc(a.name)}">${esc(shortName)}</code>
+          </div>
+          <div class="archive-col-source">
+            <span class="archive-source-host">${mf ? esc(mf.host || '—') : '—'}</span>
+            <span class="archive-source-sub muted">${mf ? esc(mf.os || '') : 'Server backup'}${mf ? archiveToolDotsHTML(mf) : ''}</span>
+          </div>
+          <div class="archive-col-chats num" data-label="Chats">${mf && mf.sessions ? mf.sessions.length : '?'}</div>
+          <div class="archive-col-size num" data-label="Size">${fmtSize(a.size)}</div>
+          <div class="archive-col-actions">
             <button class="btn btn-sm btn-primary dl-rem-btn" type="button" data-idx="${idx}"><span>Download &amp; Open</span>${ICO.arrowRight}</button>
-            <button class="btn btn-sm btn-ghost del-rem-btn" type="button" data-idx="${idx}">Delete</button>
-          </div></td>
-        </tr>
-        <tr class="archive-detail-row${isOpen ? '' : ' hidden'}"><td colspan="6">${renderArchivePreviewHTML(a.manifest)}</td></tr>`;
-      }).join('') + '</tbody></table>';
+            <button class="btn btn-sm btn-ghost btn-danger-ghost del-rem-btn" type="button" data-idx="${idx}">Delete</button>
+          </div>
+        </div>
+        <div class="archive-drawer" aria-hidden="${isOpen ? 'false' : 'true'}">
+          <div class="archive-drawer-inner">${renderArchivePreviewHTML(archKey, mf, true)}</div>
+        </div>
+      </div>`;
+    }).join('');
+
+    wrap.innerHTML = `<div class="archive-list">
+      <div class="archive-list-head">
+        <span></span>
+        <span>Archive</span>
+        <span>Source</span>
+        <span class="num-col">Chats</span>
+        <span class="num-col">Size</span>
+        <span class="act-col">Actions</span>
+      </div>
+      ${rowsHTML}
+    </div>`;
     wireArchiveExpandRows(wrap);
     wrap.querySelectorAll('.dl-rem-btn').forEach(b => {
       b.onclick = () => {
