@@ -19,7 +19,7 @@ func TestClampAutoSyncIntervalAndSystemdRender(t *testing.T) {
 	}
 
 	svc, timer := renderSystemdUnits(`/home/david/my "bin"/sessionbridge`, 45)
-	if !strings.Contains(svc, `ExecStart="/home/david/my \"bin\"/sessionbridge" backup --upload --verify`) {
+	if !strings.Contains(svc, `ExecStart="/home/david/my \"bin\"/sessionbridge" sync --yes --push-only --confirm`) {
 		t.Fatalf("unexpected ExecStart in unit:\n%s", svc)
 	}
 	if !strings.Contains(timer, "OnUnitActiveSec=45min") {

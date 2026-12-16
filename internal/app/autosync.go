@@ -59,7 +59,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=%s backup --upload --verify
+ExecStart=%s sync --yes --push-only --confirm
 Nice=10
 IOSchedulingClass=idle
 `, exeQuoted)
@@ -149,7 +149,7 @@ func (s *Service) AutoSyncStatus() AutoSyncStatus {
 	}
 }
 
-// InstallAutoSync registers and starts the periodic backup --upload --verify background job.
+// InstallAutoSync registers and starts the periodic sync --yes --push-only --confirm background job (asks in a popup, uploads only changed sessions).
 func (s *Service) InstallAutoSync(intervalMinutes int, exePath string) (AutoSyncStatus, error) {
 	intervalMinutes = clampAutoSyncInterval(intervalMinutes)
 	if exePath == "" {
@@ -191,7 +191,7 @@ func (s *Service) InstallAutoSync(intervalMinutes int, exePath string) (AutoSync
 		return s.AutoSyncStatus(), nil
 
 	case "windows":
-		tr := fmt.Sprintf(`"%s" backup --upload --verify`, exePath)
+		tr := fmt.Sprintf(`"%s" sync --yes --push-only --confirm`, exePath)
 		out, err := exec.Command("schtasks", "/Create", "/F", "/TN", windowsTaskName, "/SC", "MINUTE", "/MO", strconv.Itoa(intervalMinutes), "/TR", tr).CombinedOutput()
 		if err != nil {
 			return AutoSyncStatus{}, fmt.Errorf("schtasks create: %w (%s)", err, strings.TrimSpace(string(out)))

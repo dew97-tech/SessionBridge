@@ -9,6 +9,20 @@ import (
 	"time"
 )
 
+// Confirm shows a topmost Yes/No box that answers No by itself after 2 minutes.
+func Confirm(title, body string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute+30*time.Second)
+	defer cancel()
+	ps := `(New-Object -ComObject WScript.Shell).Popup($env:SB_BODY, 120, $env:SB_TITLE, 4 + 32 + 4096)`
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", ps)
+	cmd.Env = append(cmd.Environ(), "SB_TITLE="+title, "SB_BODY="+body)
+	out, err := cmd.Output()
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(out)) == "6", nil // 6 = Yes, 7 = No, -1 = timed out
+}
+
 func pickFolderNative(title, initial string) (path string, cancelled bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

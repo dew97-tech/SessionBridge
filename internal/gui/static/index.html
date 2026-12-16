@@ -8,6 +8,7 @@
   <link rel="preload" href="/fonts/ibm-plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/ibm-plex-mono-400-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/ibm-plex-mono-500-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Crect x='1' y='1' width='30' height='30' rx='8' fill='%230f766e'/%3E%3Cpath d='M5.5 21.5h21M7.5 21.5C10 13 22 13 24.5 21.5' stroke='white' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body data-theme="dark">
@@ -15,9 +16,10 @@
     <header class="topbar">
       <div class="brand">
         <svg class="logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-          <rect x="1.5" y="1.5" width="29" height="29" rx="7" fill="var(--surface-2)" stroke="var(--border-strong)"/>
-          <path d="M6.5 21h19M8.5 21V12c2.5 3 4.8 4.5 7.5 4.5s5-1.5 7.5-4.5v9" stroke="var(--accent-fg)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-          <path d="M12 16v5M16 16.5v4.5M20 16v5" stroke="var(--ok-fg)" stroke-width="1.6" stroke-linecap="round"/>
+          <rect x="1" y="1" width="30" height="30" rx="8" fill="var(--accent)"/>
+          <path d="M5.5 21.5h21" stroke="var(--on-accent)" stroke-width="2" stroke-linecap="round"/>
+          <path d="M7.5 21.5C10 13 22 13 24.5 21.5" stroke="var(--on-accent)" stroke-width="2" stroke-linecap="round"/>
+          <path d="M11.5 18.4v3.1M16 15.6v5.9M20.5 18.4v3.1" stroke="var(--on-accent)" stroke-opacity=".72" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
         <div class="brand-meta">
           <span class="brand-title">SessionBridge</span>
@@ -32,6 +34,10 @@
       </div>
 
       <div class="topbar-right">
+        <button id="updateBtn" class="btn btn-primary hidden" type="button">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13.5h10"/></svg>
+          <span>Update &amp; relaunch</span>
+        </button>
         <div id="procBadge" class="status-chip status-ok" role="status" aria-live="polite">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="procBadgeText">Checking apps…</span>
@@ -56,29 +62,34 @@
     <div class="workspace">
       <aside class="sidebar" aria-label="Primary navigation">
         <nav class="nav-list">
-          <button class="nav-item active" data-view="backup" type="button" aria-current="page">
-            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M8 10.5V2.5M4.8 5.7L8 2.5l3.2 3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/>
-            </svg>
-            <span>Sessions &amp; Back up</span>
-          </button>
-          <button class="nav-item" data-view="restore" type="button">
-            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M8 2.5v8M4.8 7.3L8 10.5l3.2-3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/>
-            </svg>
-            <span>Restore</span>
+          <button class="nav-item active" data-view="home" type="button" aria-current="page">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.2L8 2.8l5.5 4.4V13a.8.8 0 01-.8.8H9.6V10H6.4v3.8H3.3a.8.8 0 01-.8-.8V7.2z"/></svg>
+            <span>Home</span>
           </button>
           <button class="nav-item" data-view="remote" type="button">
             <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M4.5 12.5h7.2a2.8 2.8 0 00.4-5.57A4.2 4.2 0 004 6.2a3.1 3.1 0 00.5 6.3z"/>
             </svg>
-            <span>HostTier VPC</span>
+            <span>Your server</span>
+          </button>
+          <div class="nav-group-label" role="presentation">Advanced</div>
+          <button class="nav-item" data-view="backup" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 10.5V2.5M4.8 5.7L8 2.5l3.2 3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/>
+            </svg>
+            <span>Back up chats</span>
+          </button>
+          <button class="nav-item" data-view="restore" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.5v8M4.8 7.3L8 10.5l3.2-3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/>
+            </svg>
+            <span>Restore chats</span>
           </button>
           <button class="nav-item" data-view="history" type="button">
             <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M2.5 8a5.5 5.5 0 101.4-3.7M2.5 2.8v2.7h2.7M8 5v3.2l2.1 1.2"/>
             </svg>
-            <span>History &amp; Rollback</span>
+            <span>History &amp; Undo</span>
           </button>
           <button class="nav-item" data-view="settings" type="button">
             <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -87,7 +98,7 @@
               <circle cx="10.5" cy="8" r="1.4" fill="var(--surface)"/>
               <circle cx="6.5" cy="11.5" r="1.4" fill="var(--surface)"/>
             </svg>
-            <span>Paths &amp; Presets</span>
+            <span>Settings</span>
           </button>
         </nav>
 
@@ -96,16 +107,47 @@
             <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M8 1.8l5 2v4.1c0 3.3-2.1 5.6-5 6.5-2.9-.9-5-3.2-5-6.5V3.8l5-2z"/>
             </svg>
-            <span>Restore quarantine keeps replaced files recoverable.</span>
+            <span>Nothing is deleted: replaced files are kept so you can undo.</span>
+          </div>
+          <div class="build-line">
+            <button id="buildLabel" class="build-label mono" type="button" title="Copy version">…</button>
+            <button id="checkUpdateBtn" class="link-btn" type="button">Check for updates</button>
           </div>
         </div>
       </aside>
 
       <main class="main">
+        <!-- HOME VIEW: the everyday screen for non-technical users -->
+        <section id="view-home" class="view active">
+          <div class="home-status panel" aria-live="polite">
+            <div id="homeIcon" class="home-icon"></div>
+            <div class="home-text">
+              <h1 id="homeHeadline">Checking your chats…</h1>
+              <p id="homeDetail" class="muted"></p>
+            </div>
+            <button id="homeActionBtn" class="btn btn-primary btn-lg" type="button" disabled>Sync now</button>
+          </div>
+          <div id="homeNotes"></div>
+
+          <h2 class="section-heading">Chats on this computer</h2>
+          <div class="panel">
+            <ul id="homeApps" class="home-apps"></ul>
+          </div>
+
+          <h2 class="section-heading">Automatic sync</h2>
+          <div class="panel home-auto">
+            <div>
+              <strong id="homeAutoTitle">Off</strong>
+              <p class="muted">Every 30 minutes SessionBridge offers to upload your changed chats. It always asks first.</p>
+            </div>
+            <button id="homeAutoBtn" class="btn btn-secondary" type="button">Turn on</button>
+          </div>
+        </section>
+
         <!-- BACKUP & SESSIONS VIEW -->
-        <section id="view-backup" class="view active">
+        <section id="view-backup" class="view">
           <div class="view-header">
-            <h1>Local Sessions &amp; Backup</h1>
+            <h1>Back up chats</h1>
             <div id="backupPresetBar" class="preset-bar"></div>
           </div>
 
@@ -119,9 +161,9 @@
                       <span id="syncLiveText">Connecting…</span>
                     </span>
                     <code id="syncFolderPath" class="sync-folder-chip trunc-path">—</code>
-                    <button id="renameRemoteDirBtn" class="btn btn-sm btn-ghost" type="button" title="Rename backup folder on VPS">Rename</button>
+                    <button id="renameRemoteDirBtn" class="btn btn-sm btn-ghost" type="button" title="Rename the backup folder on your server">Rename</button>
                   </div>
-                  <span id="syncStatusDetail" class="sync-bar-detail muted num">Checking HostTier VPC folder…</span>
+                  <span id="syncStatusDetail" class="sync-bar-detail muted num">Checking your server folder…</span>
                 </div>
               </div>
               <div class="sync-bar-actions">
@@ -143,9 +185,9 @@
             </div>
             <div class="options-row">
               <label class="check-inline"><input type="checkbox" id="backupWholeProfiles"> Whole app profiles (same OS)</label>
-              <label class="check-inline"><input type="checkbox" id="backupAutoVerify" checked> Verify SHA-256</label>
+              <label class="check-inline"><input type="checkbox" id="backupAutoVerify" checked> Check the backup after saving</label>
               <label class="check-inline"><input type="checkbox" id="backupOptional"> Include caches</label>
-              <label class="check-inline"><input type="checkbox" id="backupUploadVPC"> Upload to HostTier VPC</label>
+              <label class="check-inline"><input type="checkbox" id="backupUploadVPC"> Upload to your server</label>
             </div>
           </div>
 
@@ -187,10 +229,10 @@
         <!-- RESTORE VIEW -->
         <section id="view-restore" class="view">
           <div class="view-header">
-            <h1>Restore &amp; Migrate</h1>
+            <h1>Restore chats</h1>
             <div class="seg-group" role="tablist" aria-label="Archive source">
               <button id="srcLocalBtn" class="seg-btn active" type="button" role="tab" aria-selected="true">Local Archives</button>
-              <button id="srcRemoteBtn" class="seg-btn" type="button" role="tab" aria-selected="false">HostTier VPC</button>
+              <button id="srcRemoteBtn" class="seg-btn" type="button" role="tab" aria-selected="false">Your server</button>
             </div>
           </div>
 
@@ -263,14 +305,14 @@
                   <option value="keep-newer">Keep Newer (Timestamp)</option>
                   <option value="keep-richer">Keep Richer (More Turns/Steps)</option>
                   <option value="skip-existing">Skip Existing (Additive Only)</option>
-                  <option value="prefer-archive">Prefer Archive (Quarantine First)</option>
+                  <option value="prefer-archive">Prefer the backup copy (current copy kept aside)</option>
                 </select>
               </div>
             </div>
             <h2 class="section-heading">Project Folder Mapping</h2>
             <div id="destMapWrap" class="panel table-panel"></div>
             <div class="action-bar selection-dock">
-              <span class="dock-hint muted">Map one session and apply across the same source project or save to PathMap.</span>
+              <span class="dock-hint muted">Map one session and apply across the same source project or save as matching folders.</span>
               <div class="action-btns">
                 <button id="runPreflightPlanBtn" class="btn btn-primary" type="button">
                   <span>Pre-flight &amp; Dry Run</span>
@@ -305,16 +347,16 @@
           </div>
         </section>
 
-        <!-- HOSTTIER VPC VIEW -->
+        <!-- HOSTTIER server VIEW -->
         <section id="view-remote" class="view">
           <div class="view-header">
-            <h1>HostTier VPC (SFTP)</h1>
+            <h1>Your server</h1>
             <button id="testRemoteBtn" class="btn btn-secondary" type="button">Test Connection</button>
           </div>
           <h2 class="section-heading">Connection &amp; Encryption</h2>
           <div class="panel">
             <div class="form-grid">
-              <label class="check-field"><input type="checkbox" id="remEnabled"> Enable VPC sync on backup</label>
+              <label class="check-field"><input type="checkbox" id="remEnabled"> Upload to your server when backing up</label>
               <label>Host / IP <input type="text" id="remHost" placeholder="198.51.100.10"></label>
               <label>SSH Port <input type="number" id="remPort" value="22"></label>
               <label>Username <input type="text" id="remUser" placeholder="david"></label>
@@ -333,9 +375,9 @@
               <label>Archive Passphrase <span id="remArchPwSaved" class="tag tag-ok hidden">Saved</span>
                 <input type="password" id="remArchPass" placeholder="Passphrase for .tar.zst.enc">
               </label>
-              <label>Retention (keep latest N, 0 = all) <input type="number" id="remKeepLast" value="0" min="0"></label>
+              <label>Retention (keep latest N plus any archive holding a session’s newest copy; 0 = all) <input type="number" id="remKeepLast" value="0" min="0"></label>
               <div class="form-actions">
-                <button id="saveRemoteBtn" class="btn btn-primary" type="button">Save VPC Settings</button>
+                <button id="saveRemoteBtn" class="btn btn-primary" type="button">Save server settings</button>
                 <span id="remoteTestBadge" class="muted"></span>
               </div>
             </div>
@@ -350,13 +392,13 @@
         <!-- HISTORY & ROLLBACK VIEW -->
         <section id="view-history" class="view">
           <div class="view-header">
-            <h1>History &amp; Rollback</h1>
+            <h1>History &amp; Undo</h1>
             <div class="action-btns">
-              <button id="cleanQuarantineBtn" class="btn btn-secondary" type="button">Clean Quarantine (&gt;7d)</button>
+              <button id="cleanQuarantineBtn" class="btn btn-secondary" type="button">Clear undo files older than 7 days</button>
               <button id="refreshHistoryBtn" class="btn btn-ghost" type="button">Refresh</button>
             </div>
           </div>
-          <h2 class="section-heading">Restore Journals</h2>
+          <h2 class="section-heading">Restores you can undo</h2>
           <div id="journalsList" class="panel table-panel"></div>
           <div class="section-head">
             <h2>Operation Log</h2>
@@ -368,8 +410,18 @@
         <!-- PATHS & PRESETS VIEW -->
         <section id="view-settings" class="view">
           <div class="view-header">
-            <h1>Paths, PathMap &amp; Presets</h1>
+            <h1>Settings</h1>
             <button id="saveSettingsBtn" class="btn btn-primary" type="button">Save Settings</button>
+          </div>
+          <div class="section-head">
+            <h2>App</h2>
+          </div>
+          <div class="panel app-panel">
+            <p class="muted">Restart SessionBridge in a fresh window. Use this after changing settings, or if something looks stuck.</p>
+            <button id="relaunchBtn" class="btn btn-secondary" type="button">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
+              <span>Relaunch</span>
+            </button>
           </div>
           <h2 class="section-heading">Preferences</h2>
           <div class="panel">
@@ -386,13 +438,13 @@
             </div>
           </div>
           <div class="section-head">
-            <h2>Background Auto-Push</h2>
+            <h2>Automatic sync</h2>
             <span id="autoSyncBadge" class="tag">Checking…</span>
           </div>
           <div class="panel">
             <div class="sync-bar-inner">
               <div class="sync-bar-meta">
-                <span id="autoSyncDetail" class="muted">Automatically pushes verified backups to HostTier VPC on a schedule</span>
+                <span id="autoSyncDetail" class="muted">Every 30 minutes SessionBridge offers to upload changed chats. It always asks first.</span>
               </div>
               <div class="sync-bar-actions">
                 <label class="field-inline" for="autoSyncInterval">
@@ -404,7 +456,7 @@
                     <option value="120">2 hours</option>
                   </select>
                 </label>
-                <button id="toggleAutoSyncBtn" class="btn btn-sm btn-secondary" type="button">Enable Auto-Push</button>
+                <button id="toggleAutoSyncBtn" class="btn btn-sm btn-secondary" type="button">Turn on</button>
               </div>
             </div>
           </div>
@@ -416,9 +468,9 @@
               <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/>
               </svg>
-              <span>Linux PathMap</span>
+              <span>Linux matching folders</span>
             </h2>
-            <button id="syncPathMapBtn" class="btn btn-sm btn-secondary" type="button">Sync with VPC</button>
+            <button id="syncPathMapBtn" class="btn btn-sm btn-secondary" type="button">Share with your server</button>
           </div>
           <div class="panel">
             <div id="pathMapList"></div>
@@ -433,7 +485,7 @@
             <div id="presetsList"></div>
             <div class="inline-add">
               <input id="presetName" type="text" placeholder="Preset name (e.g. win11-to-omarchy)">
-              <label class="check-inline"><input type="checkbox" id="presetUpload"> Upload VPC</label>
+              <label class="check-inline"><input type="checkbox" id="presetUpload"> Upload to server</label>
               <label class="check-inline"><input type="checkbox" id="presetVerify" checked> Verify</label>
               <button id="addPresetBtn" class="btn btn-secondary" type="button">Save Preset</button>
             </div>

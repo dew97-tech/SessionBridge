@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -29,6 +30,7 @@ import (
 	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/progress"
 	"sessionbridge/internal/restore"
+	"sessionbridge/internal/update"
 )
 
 //go:embed static
@@ -65,13 +67,15 @@ type jobSnapshot struct {
 }
 
 type server struct {
-	svc    *app.Service
-	token  string
-	host   string
-	mu     sync.Mutex
-	jobs   map[string]*jobState
+	svc       *app.Service
+	token     string
+	host      string
+	mu        sync.Mutex
+	jobs      map[string]*jobState
 	switchTUI bool
 	shutdown  func()
+
+	relaunchExe string // set after an update installs a new binary
 }
 
 // Run starts the loopback HTTP server, launches a chromeless desktop window, and blocks until
@@ -112,6 +116,12 @@ func RunWithOptions(svc *app.Service, opts Options) (Result, error) {
 	}()
 
 	url := fmt.Sprintf("http://%s/?token=%s", ln.Addr().String(), s.token)
+	if v := os.Getenv("SB_START_VIEW"); v != "" {
+		url += "&view=" + neturl.QueryEscape(v)
+	}
+	if os.Getenv("SB_RELAUNCH") == "1" {
+		time.Sleep(relaunchDelay)
+	}
 	var cmd *exec.Cmd
 	var trackable bool
 	if !opts.NoOpen {
@@ -242,6 +252,9 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/fs/pick", s.auth(s.post(s.handlePickFolder)))
 	mux.HandleFunc("/api/ui/switch-tui", s.auth(s.post(s.handleSwitchTUI)))
 	mux.HandleFunc("/api/ui/quit", s.auth(s.post(s.handleQuit)))
+	mux.HandleFunc("/api/update/check", s.auth(s.post(s.handleUpdateCheck)))
+	mux.HandleFunc("/api/update/apply", s.auth(s.post(s.handleUpdateApply)))
+	mux.HandleFunc("/api/ui/relaunch", s.auth(s.post(s.handleRelaunch)))
 	mux.HandleFunc("/api/jobs/", s.auth(s.handleJobs))
 
 	return s.hostGuard(mux)
@@ -406,6 +419,7 @@ func (s *server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	journals, _ := s.svc.ListJournals()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"os":            s.svc.OSInfo(),
+		"build":         update.Current().Short(),
 		"config":        s.svc.Config(),
 		"secrets":       s.svc.SecretFlags(),
 		"state":         s.svc.State(),

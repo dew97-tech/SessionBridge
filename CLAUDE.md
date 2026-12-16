@@ -13,6 +13,8 @@ go build -trimpath -ldflags "-s -w" -o dist\sessionbridge.exe ./cmd/sessionbridg
 $env:GOOS='linux'; go build -trimpath -ldflags "-s -w" -o dist\sessionbridge-linux-amd64 ./cmd/sessionbridge; Remove-Item Env:GOOS
 ```
 
+Installed copy (what the launcher and auto-sync run): `go run ./cmd/sessionbridge update` from a clone on `main`, or build with `-ldflags "-s -w -X sessionbridge/internal/update.SourceDir=<clone>"` so the in-app updater can find the clone.
+
 Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windows.
 
 ## Do not change
