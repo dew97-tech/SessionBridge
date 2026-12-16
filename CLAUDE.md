@@ -19,7 +19,7 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 
 ## Do not change
 
-- `archive.Format = "chatvault/1"` and `redact.Marker = "<chatvault:redacted>"` are written inside existing archives. Renaming them breaks the backups in `C:\Users\DEW\sessionbridge-backups`.
+- `archive.Format = "chatvault/1"` and `redact.Marker = "<chatvault:redacted>"` are written inside existing archives. Renaming them breaks existing backups.
 - Backup must never write into app folders. SQLite is read via `VACUUM INTO`: on copies when the app is closed, read-only when it is running.
 - Secrets never go into archives: the `profile.Sensitive` files, redacted JSON keys, and the redacted `state.vscdb` rows. Restore puts the target machine's own values back.
 - Restore never deletes. Replaced files go to `.sessionbridge-prerestore-<ts>/` next to the app's data. Older ones are named `.chatvault-prerestore-*`; `restore.Leftovers` lists both.
@@ -56,3 +56,5 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 - Moving a conversation to a different project folder rewrites only paths under its original project folder; other absolute paths need a `pathmap` entry.
 - `phase0/` (Python spike) duplicates the path rules. Delete it after the Omarchy run.
 - The newer-copy check uses file times only, so a wrong clock on one OS can pick the wrong copy; the replaced file stays in quarantine.
+
+@AGENTS.md
