@@ -50,7 +50,7 @@
         <span class="topbar-sep" aria-hidden="true"></span>
         <div id="themePickerWrap" class="theme-wrap">
           <button id="themeBtn" class="btn btn-ghost btn-sm theme-trigger" type="button" aria-expanded="false" aria-controls="themePopover" title="Choose Desktop UI theme">
-            <span class="theme-trigger-dot" aria-hidden="true"></span>
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="7.5" height="9.5" rx="1.5"/><path d="M9.5 4.8h3a1.5 1.5 0 011.5 1.5v6.2a1.5 1.5 0 01-1.5 1.5H6.8a1.5 1.5 0 01-1.5-1.5V12"/></svg>
             <span id="themeBtnLabel">Slate Dark</span>
             <svg class="ico ico-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.2L8 9.7l3.5-3.5"/></svg>
           </button>
@@ -164,12 +164,10 @@
             <div class="view-header-right">
               <div id="backupKillBar" class="restore-kill-bar" aria-label="Force close running apps">
                 <button id="backupKillClaudeCodeBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="claude-code" disabled>
-                  <span class="tool-dot app-claude" aria-hidden="true"></span>
                   <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
                   <span class="btn-label">Claude Code closed</span>
                 </button>
                 <button id="backupKillAntigravityBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="antigravity" disabled>
-                  <span class="tool-dot app-ag" aria-hidden="true"></span>
                   <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
                   <span class="btn-label">Antigravity closed</span>
                 </button>
@@ -318,7 +316,7 @@
                 </svg>
                 <span>Archives</span>
               </button>
-              <span id="restoreDirectionBadge" class="tag tag-accent direction-pill"></span>
+              <span id="restoreDirectionBadge" class="inline-meta-label"></span>
               <span id="restoreArchiveName" class="mono muted trunc-path"></span>
             </div>
             <h2 class="section-heading">Archive Sessions</h2>
@@ -394,12 +392,10 @@
               </button>
               <div id="restoreKillBar" class="restore-kill-bar" aria-label="Force close running apps">
                 <button id="killClaudeCodeBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="claude-code" disabled>
-                  <span class="tool-dot app-claude" aria-hidden="true"></span>
                   <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
                   <span class="btn-label">Claude Code closed</span>
                 </button>
                 <button id="killAntigravityBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="antigravity" disabled>
-                  <span class="tool-dot app-ag" aria-hidden="true"></span>
                   <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
                   <span class="btn-label">Antigravity closed</span>
                 </button>
@@ -482,7 +478,7 @@
                 <label id="remPwField" class="field-group">
                   <span class="field-label-row">
                     <span class="field-label-text">SSH Password</span>
-                    <span id="remPwSaved" class="tag tag-ok hidden">Saved</span>
+                    <span id="remPwSaved" class="inline-status inline-status-ok hidden">Saved</span>
                   </span>
                   <input type="password" id="remPassword" placeholder="Leave blank to keep existing">
                 </label>
@@ -500,7 +496,7 @@
                   <label id="remArchPassWrap" class="field-group">
                     <span class="field-label-row">
                       <span class="field-label-text">Archive Passphrase</span>
-                      <span id="remArchPwSaved" class="tag tag-ok hidden">Saved</span>
+                      <span id="remArchPwSaved" class="inline-status inline-status-ok hidden">Saved</span>
                     </span>
                     <input type="password" id="remArchPass" placeholder="Passphrase for .tar.zst.enc">
                   </label>

@@ -190,10 +190,10 @@ function renderEmptyState(icon, title, hint, actionHtml = '') {
 function notify(msg, kind = 'ok') {
   const region = document.getElementById('toastRegion');
   const el = document.createElement('div');
-  const tagCls = kind === 'ok' ? 'tag-ok' : (kind === 'warn' ? 'tag-warn' : 'tag-err');
-  const tagTxt = kind === 'ok' ? 'OK' : (kind === 'warn' ? 'Wait' : 'Error');
+  const ico = kind === 'ok' ? ICO.ok : (kind === 'warn' ? ICO.warn : ICO.danger);
+  const icoCls = kind === 'ok' ? 'toast-ico-ok' : (kind === 'warn' ? 'toast-ico-warn' : 'toast-ico-err');
   el.className = `toast toast-${kind}`;
-  el.innerHTML = `<span class="tag ${tagCls}">${tagTxt}</span><span>${esc(msg)}</span>`;
+  el.innerHTML = `<span class="toast-ico ${icoCls}" aria-hidden="true">${ico}</span><span>${esc(msg)}</span>`;
   region.appendChild(el);
   const removeNow = () => { if (el.isConnected) el.remove(); };
   setTimeout(() => {
@@ -1100,7 +1100,8 @@ function buildSessionRowElement(it, selectedSet, dom, withDelete) {
   mainLbl.append(chk, titleSpan);
   if (withDelete && it.NoiseReason) {
     const nTag = document.createElement('span');
-    nTag.className = 'tag tag-noise';
+    nTag.className = 'muted';
+    nTag.style.fontSize = 'var(--fs-xs)';
     nTag.textContent = noiseLabel(it.NoiseReason);
     mainLbl.append(nTag);
   }
@@ -1543,7 +1544,7 @@ function showBackupResult(sum) {
       <div class="stat-pair"><strong>${sum.redacted_count}</strong><span class="muted">secrets redacted</span></div>
     </div>
     <p><strong>Local archive:</strong> <code>${esc(sum.archive_path)}</code></p>
-    <p>${sum.verified ? '<span class="tag tag-ok">Checked ✓</span>' : ''}</p>
+    ${sum.verified ? `<p class="inline-verify-ok">${ICO.ok}<span>Backup verified</span></p>` : ''}
     <p class="muted num">Completed in ${(sum.elapsed_ms / 1000).toFixed(1)}s</p>
   `, [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
 }
@@ -1604,21 +1605,18 @@ function getArchivePreviewState(archKey) {
 function archiveToolDotsHTML(mf) {
   if (!mf) return '';
   const seen = new Set();
-  const list = [];
+  const labels = [];
   const addProfile = prof => {
     if (!prof) return;
     const fam = prof.startsWith('claude') ? 'claude' : 'ag';
     if (seen.has(fam)) return;
     seen.add(fam);
-    list.push({
-      cls: fam === 'claude' ? 'app-claude' : 'app-ag',
-      label: fam === 'claude' ? 'Claude' : 'Antigravity',
-    });
+    labels.push(fam === 'claude' ? 'Claude' : 'Antigravity');
   };
   for (const s of (mf.sessions || [])) addProfile(s.profile);
   for (const p of (mf.profiles || [])) addProfile(p.name);
-  if (!list.length) return '';
-  return `<span class="archive-tool-dots">${list.map(t => `<span class="tool-dot ${t.cls}" title="${esc(t.label)}" aria-label="${esc(t.label)}"></span>`).join('')}</span>`;
+  if (!labels.length) return '';
+  return ` · ${esc(labels.join(', '))}`;
 }
 
 function computeArchivePreviewParts(archKey, mf) {
@@ -1634,8 +1632,7 @@ function computeArchivePreviewParts(archKey, mf) {
   const pillsHTML = [
     `<button class="arch-filter-pill${st.app === '' ? ' active' : ''}" type="button" data-app="">All <span class="num">${sessions.length}</span></button>`,
     ...Array.from(appCounts.entries()).map(([prof, cnt]) => {
-      const cls = appClass(prof);
-      return `<button class="arch-filter-pill${st.app === prof ? ' active' : ''}" type="button" data-app="${esc(prof)}"><span class="tool-dot ${cls}" aria-hidden="true"></span><span>${esc(appPretty(prof))}</span><span class="num">${cnt}</span></button>`;
+      return `<button class="arch-filter-pill${st.app === prof ? ' active' : ''}" type="button" data-app="${esc(prof)}"><span>${esc(appPretty(prof))}</span><span class="num">${cnt}</span></button>`;
     }),
   ].join('');
 
@@ -1669,7 +1666,7 @@ function computeArchivePreviewParts(archKey, mf) {
 
   const railHTML = [
     `<button class="arch-proj-btn${st.project === '' ? ' active' : ''}" type="button" data-proj=""><span class="arch-proj-name">All projects</span><span class="arch-proj-count num">${appAndQuerySessions.length}</span></button>`,
-    ...projects.map(g => `<button class="arch-proj-btn${st.project === g.key ? ' active' : ''}" type="button" data-proj="${esc(g.key)}" title="${esc(appPretty(g.profile) + ' · ' + g.project)}"><span class="tool-dot ${appClass(g.profile)}" aria-hidden="true"></span><span class="arch-proj-name">${esc(g.project)}</span><span class="arch-proj-count num">${g.count}</span></button>`),
+    ...projects.map(g => `<button class="arch-proj-btn${st.project === g.key ? ' active' : ''}" type="button" data-proj="${esc(g.key)}" title="${esc(appPretty(g.profile) + ' · ' + g.project)}"><span class="arch-proj-name">${esc(g.project)}</span><span class="arch-proj-count num">${g.count}</span></button>`),
   ].join('');
 
   const visibleSessions = st.project
@@ -1691,7 +1688,6 @@ function computeArchivePreviewParts(archKey, mf) {
       const title = s.title || s.id || '(Untitled)';
       const updated = s.updated ? fmtDate(s.updated) : '';
       return `<div class="arch-chat-row">
-        <span class="tool-dot ${appClass(s.profile)}" aria-hidden="true"></span>
         <span class="arch-chat-title" title="${esc(title)}">${esc(title)}</span>
         ${showProjTag ? `<span class="arch-chat-proj" title="${esc(proj)}">${esc(proj)}</span>` : ''}
         <span class="arch-chat-meta num">${updated ? `<span>${esc(updated)}</span>` : ''}<span>${fmtSize(s.size || 0)}</span></span>
@@ -1952,10 +1948,9 @@ function openCleanArchiveModal(arch, isRemote) {
       const title = s.title || s.id || '(Untitled)';
       return `<label class="clean-row${checked ? ' is-removing' : ''}">
         <input type="checkbox" class="clean-row-chk" data-k="${esc(s.key)}"${checked ? ' checked' : ''}>
-        <span class="tool-dot ${appClass(s.profile)}" aria-hidden="true"></span>
         <span class="clean-row-title" title="${esc(title)}">${esc(title)}</span>
         <span class="arch-chat-proj" title="${esc(proj)}">${esc(proj)}</span>
-        ${reason ? `<span class="tag tag-noise">${esc(noiseLabel(reason))}</span>` : ''}
+        ${reason ? `<span class="muted">${esc(noiseLabel(reason))}</span>` : ''}
         <span class="clean-row-size num muted">${fmtSize(s.size || 0)}</span>
       </label>`;
     }).join('');
@@ -2024,7 +2019,7 @@ function showCleanArchiveResult(res) {
       <div class="stat-pair"><strong>${fmtSize(res.before_bytes)} → ${fmtSize(res.after_bytes)}</strong><span class="muted">archive size</span></div>
     </div>
     <p><strong>Archive:</strong> <code>${esc(res.path)}</code></p>
-    <p>${res.verified ? '<span class="tag tag-ok">Verified ✓</span>' : ''}</p>
+    ${res.verified ? `<p class="inline-verify-ok">${ICO.ok}<span>Archive verified</span></p>` : ''}
     <p class="muted num">Completed in ${(res.elapsed_ms / 1000).toFixed(1)}s</p>
   `, [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
 }
@@ -2113,9 +2108,11 @@ async function loadArchives(explicitRefresh = false) {
             <div class="archive-col-main">
               <div class="archive-main-top">
                 <span class="archive-date num">${fmtDate(mf.created_utc)}</span>
-                ${a.verified ? '<span class="tag tag-ok">Verified</span>' : ''}
-                ${a.on_vps ? '<span class="tag tag-accent">On server</span>' : ''}
-                ${noiseCount > 0 ? `<span class="tag tag-warn-quiet">${noiseCount} noise</span>` : ''}
+                <span class="archive-meta-flags">${[
+                  a.verified ? '<span class="inline-status-ok">Verified</span>' : '',
+                  a.on_vps ? '<span class="inline-status-accent">On server</span>' : '',
+                  noiseCount > 0 ? `<span class="inline-status-warn">${noiseCount} noise</span>` : '',
+                ].filter(Boolean).join('<span class="muted" aria-hidden="true">·</span>')}</span>
               </div>
               <code class="archive-filename" title="${esc(a.rel || a.name)}">${esc(shortName)}</code>
             </div>
@@ -2195,8 +2192,10 @@ async function loadArchives(explicitRefresh = false) {
           <div class="archive-col-main">
             <div class="archive-main-top">
               <span class="archive-date num">${fmtDate(mf ? mf.created_utc : a.mod_time)}</span>
-              ${a.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : ''}
-              ${noiseCount > 0 ? `<span class="tag tag-warn-quiet">${noiseCount} noise</span>` : ''}
+              <span class="archive-meta-flags">${[
+                a.encrypted ? '<span class="inline-status-accent">Encrypted</span>' : '',
+                noiseCount > 0 ? `<span class="inline-status-warn">${noiseCount} noise</span>` : '',
+              ].filter(Boolean).join('<span class="muted" aria-hidden="true">·</span>')}</span>
             </div>
             <code class="archive-filename" title="${esc(a.name)}">${esc(shortName)}</code>
           </div>
@@ -2612,8 +2611,7 @@ async function runPreflightAndPlan() {
       const actionsHtml = (c.name === 'Running Apps' && c.status === 'block' && killTargets.length)
         ? `<div class="check-item-actions preflight-kill-actions">${killTargets.map(kp => {
             const lbl = killTargetLabel(kp);
-            const dotCls = kp === 'claude-code' ? 'app-claude' : 'app-ag';
-            return `<button class="btn btn-sm btn-danger-ghost preflight-kill-btn" type="button" data-kill-profile="${esc(kp)}" title="Force close ${esc(lbl)}"><span class="tool-dot ${dotCls}" aria-hidden="true"></span>${ICO.power}<span class="btn-label">Force Kill ${esc(lbl)}</span></button>`;
+            return `<button class="btn btn-sm btn-danger-ghost preflight-kill-btn" type="button" data-kill-profile="${esc(kp)}" title="Force close ${esc(lbl)}">${ICO.power}<span class="btn-label">Force Kill ${esc(lbl)}</span></button>`;
           }).join('')}</div>`
         : '';
       return `<div class="check-item">
@@ -2976,7 +2974,7 @@ document.getElementById('saveRemoteBtn').onclick = async () => {
   setBtnLabel(btn, 'Saving…');
   try {
     await saveRemoteConfig();
-    badge.innerHTML = '<span class="tag tag-ok">Settings saved</span>';
+    badge.innerHTML = '<span class="inline-status inline-status-ok">Settings saved</span>';
     notify('Server settings saved.', 'ok');
   } catch (err) {
     setRemoteFieldError(null, err.message);
@@ -2992,14 +2990,14 @@ document.getElementById('testRemoteBtn').onclick = async () => {
   const badge = document.getElementById('remoteTestBadge');
   btn.disabled = true;
   setBtnLabel(btn, 'Testing…');
-  badge.innerHTML = '<span class="tag">Testing connection…</span>';
+  badge.innerHTML = '<span class="muted">Testing connection…</span>';
   try {
     await saveRemoteConfig();
     const res = await api('/api/remote/test', { method: 'POST' });
-    badge.innerHTML = `<span class="tag tag-ok num">Connected · ${res.latency_ms} ms · ${res.writable ? 'writable' : 'read-only'}</span>`;
+    badge.innerHTML = `<span class="inline-status inline-status-ok num">Connected · ${res.latency_ms} ms · ${res.writable ? 'writable' : 'read-only'}</span>`;
     loadRemoteList();
   } catch (err) {
-    badge.innerHTML = `<span class="tag tag-err">${esc(err.message)}</span>`;
+    badge.innerHTML = `<span class="inline-status inline-status-err">${esc(err.message)}</span>`;
   } finally {
     btn.disabled = false;
     setBtnLabel(btn, 'Test Connection');
@@ -3041,12 +3039,12 @@ async function loadRemoteList() {
       return `<div class="remote-arch-row">
         <div class="remote-arch-name">
           <code class="archive-filename" title="${esc(r.name)}">${esc(r.name)}</code>
-          ${noiseCount > 0 ? `<span class="tag tag-warn-quiet">${noiseCount} noise</span>` : ''}
+          ${noiseCount > 0 ? `<span class="inline-status-warn">${noiseCount} noise</span>` : ''}
         </div>
         <div class="remote-arch-chats num" data-label="Chats">${hasSessions ? sessions.length : '—'}</div>
         <div class="remote-arch-size num" data-label="Size">${fmtSize(r.size)}</div>
         <div class="remote-arch-date num" data-label="Modified">${fmtDate(mf ? mf.created_utc : r.mod_time)}</div>
-        <div class="remote-arch-enc" data-label="Encryption">${r.encrypted ? '<span class="tag tag-accent">Encrypted</span>' : '<span class="tag tag-noise">Plain</span>'}</div>
+        <div class="remote-arch-enc" data-label="Encryption">${r.encrypted ? '<span class="inline-status-accent">Encrypted</span>' : '<span class="muted">Plain</span>'}</div>
         <div class="remote-arch-actions">
           <button class="btn btn-sm btn-ghost btn-icon-only btn-danger-ghost rem-del-btn" type="button" data-idx="${idx}" title="Delete remote archive" aria-label="Delete ${esc(r.name)}">${ICO.trash}</button>
           ${hasSessions ? `<span class="act-sep" aria-hidden="true"></span><button class="btn btn-sm btn-secondary rem-clean-btn" type="button" data-idx="${idx}">${ICO.clean}<span>Clean…</span></button>` : ''}
@@ -3331,13 +3329,13 @@ function applySessionVPSTag(el, key) {
   const stMap = latestSyncStatus.backed_up_status || {};
   const status = stMap[key];
   if (status === 'synced') {
-    el.className = 'tag tag-ok sess-vps-tag';
+    el.className = 'inline-status-ok sess-vps-tag';
     el.textContent = 'On server';
   } else if (status === 'outdated') {
-    el.className = 'tag tag-warn sess-vps-tag';
+    el.className = 'inline-status-warn sess-vps-tag';
     el.textContent = 'Updated';
   } else {
-    el.className = 'tag sess-vps-tag sess-vps-local';
+    el.className = 'muted sess-vps-tag';
     el.textContent = 'Local only';
   }
 }
@@ -3533,7 +3531,7 @@ document.getElementById('syncNowBtn').onclick = async () => {
           <input type="checkbox" id="syncPullChk" ${canPull ? 'checked' : 'disabled'}>
           <span><strong>From your server to this computer</strong></span>
         </label>
-        <span class="tag ${canPull ? 'tag-accent' : ''}">${canPull ? `${pullList.length} update${pullList.length === 1 ? '' : 's'}` : 'Up to date'}</span>
+        <span class="inline-status ${canPull ? 'inline-status-accent' : 'muted'}">${canPull ? `${pullList.length} update${pullList.length === 1 ? '' : 's'}` : 'Up to date'}</span>
       </div>
       <p class="sync-card-sub">${canPull ? 'Download new or updated conversations stored on your server.' : 'No newer conversations waiting on your server.'}</p>
       ${pullPreview}
@@ -3544,7 +3542,7 @@ document.getElementById('syncNowBtn').onclick = async () => {
           <input type="checkbox" id="syncPushChk" ${canPush ? 'checked' : 'disabled'}>
           <span><strong>From this computer to your server</strong></span>
         </label>
-        <span class="tag ${canPush ? 'tag-ok' : ''}">${hasSelected ? `${selectedList.length} selected` : (pushList.length ? `${pushList.length} not on your server` : 'Backed up')}</span>
+        <span class="inline-status ${canPush ? 'inline-status-ok' : 'muted'}">${hasSelected ? `${selectedList.length} selected` : (pushList.length ? `${pushList.length} not on your server` : 'Backed up')}</span>
       </div>
       <p class="sync-card-sub">${canPush ? 'Save a checked backup here and upload it to your server.' : 'Every conversation on this computer is already on your server.'}</p>
       ${scopeHTML}
@@ -3641,7 +3639,7 @@ async function loadAutoSyncStatus() {
   try {
     const st = await api('/api/autosync');
     if (!st.supported) {
-      badge.className = 'tag';
+      badge.className = 'inline-status muted';
       badge.textContent = 'Unsupported OS';
       det.textContent = st.detail || 'Scheduler not supported on this OS';
       btn.disabled = true;
@@ -3649,21 +3647,21 @@ async function loadAutoSyncStatus() {
     }
     if (st.interval_minutes) sel.value = String(st.interval_minutes);
     if (st.installed && st.active) {
-      badge.className = 'tag tag-ok num';
+      badge.className = 'inline-status inline-status-ok num';
       badge.textContent = `Active · every ${st.interval_minutes}m`;
       det.textContent = st.unit_path ? `Unit: ${st.unit_path}` : 'Automatic upload is on';
       btn.className = 'btn btn-sm btn-secondary';
       btn.textContent = 'Turn off';
       btn.dataset.installed = 'true';
     } else if (st.installed) {
-      badge.className = 'tag tag-warn num';
+      badge.className = 'inline-status inline-status-warn num';
       badge.textContent = st.detail || 'Installed (inactive)';
       det.textContent = st.unit_path || 'Background scheduler installed';
       btn.className = 'btn btn-sm btn-primary';
       btn.textContent = 'Turn on again';
       btn.dataset.installed = 'false';
     } else {
-      badge.className = 'tag';
+      badge.className = 'inline-status muted';
       badge.textContent = 'Disabled';
       det.textContent = 'Every 30 minutes SessionBridge offers to upload changed chats. It always asks first.';
       btn.className = 'btn btn-sm btn-secondary';
@@ -3671,7 +3669,7 @@ async function loadAutoSyncStatus() {
       btn.dataset.installed = 'false';
     }
   } catch (err) {
-    badge.className = 'tag tag-err';
+    badge.className = 'inline-status inline-status-err';
     badge.textContent = 'Error';
     det.textContent = err.message;
   }
