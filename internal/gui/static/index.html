@@ -48,15 +48,14 @@
           <div id="procPopover" class="proc-popover hidden" role="region" aria-label="Running applications"></div>
         </div>
         <span class="topbar-sep" aria-hidden="true"></span>
-        <button id="themeBtn" class="btn btn-ghost btn-icon-only theme-toggle" type="button" title="Switch to light theme" aria-label="Switch to light theme" aria-pressed="false">
-          <svg class="ico ico-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="8" cy="8" r="3.1"/>
-            <path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9"/>
-          </svg>
-          <svg class="ico ico-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M13.3 9.7A5.4 5.4 0 016.3 2.7a5.5 5.5 0 107 7z"/>
-          </svg>
-        </button>
+        <div id="themePickerWrap" class="theme-wrap">
+          <button id="themeBtn" class="btn btn-ghost btn-sm theme-trigger" type="button" aria-expanded="false" aria-controls="themePopover" title="Choose Desktop UI theme">
+            <span class="theme-trigger-dot" aria-hidden="true"></span>
+            <span id="themeBtnLabel">Slate Dark</span>
+            <svg class="ico ico-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.2L8 9.7l3.5-3.5"/></svg>
+          </button>
+          <div id="themePopover" class="theme-popover hidden" role="menu" aria-label="Desktop UI themes"></div>
+        </div>
         <button id="switchTuiBtn" class="btn btn-ghost btn-sm" type="button" title="Switch to Bubble Tea Terminal UI">
           <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
@@ -162,7 +161,21 @@
         <section id="view-backup" class="view">
           <div class="view-header">
             <h1>Back up chats</h1>
-            <div id="backupPresetBar" class="preset-bar"></div>
+            <div class="view-header-right">
+              <div id="backupKillBar" class="restore-kill-bar" aria-label="Force close running apps">
+                <button id="backupKillClaudeCodeBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="claude-code" disabled>
+                  <span class="tool-dot app-claude" aria-hidden="true"></span>
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
+                  <span class="btn-label">Claude Code closed</span>
+                </button>
+                <button id="backupKillAntigravityBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="antigravity" disabled>
+                  <span class="tool-dot app-ag" aria-hidden="true"></span>
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
+                  <span class="btn-label">Antigravity closed</span>
+                </button>
+              </div>
+              <div id="backupPresetBar" class="preset-bar"></div>
+            </div>
           </div>
 
           <div id="syncStatusBar" class="panel sync-bar hidden" aria-live="polite">

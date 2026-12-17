@@ -55,6 +55,16 @@ func TestGUIServerAuthBootstrapAndSecretRedaction(t *testing.T) {
 	if !strings.Contains(body, `"has_remote_password":true`) {
 		t.Fatalf("expected has_remote_password:true, got %s", body)
 	}
+	var boot map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
+		t.Fatalf("unmarshal /api/bootstrap: %v", err)
+	}
+	if _, ok := boot["sessions"]; !ok {
+		t.Fatalf("expected sessions key in /api/bootstrap response, got %s", body)
+	}
+	if _, ok := boot["known_folders"]; !ok {
+		t.Fatalf("expected known_folders key in /api/bootstrap response, got %s", body)
+	}
 
 	// Mutating endpoints must reject GET requests even with a valid session cookie.
 	for _, route := range []string{

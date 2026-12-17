@@ -431,6 +431,7 @@ func (s *server) handleJobs(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	profs, running, _ := s.svc.Discover()
 	journals, _ := s.svc.ListJournals()
+	sessions, _ := s.svc.ScanSessions(nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"os":            s.svc.OSInfo(),
 		"build":         update.Current().Short(),
@@ -440,7 +441,8 @@ func (s *server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"profiles":      profs,
 		"running":       running,
 		"journals":      journals,
-		"known_folders": s.svc.KnownProjectFolders(),
+		"sessions":      sessions,
+		"known_folders": s.svc.KnownProjectFoldersFrom(sessions),
 	})
 }
 
@@ -554,6 +556,9 @@ func (s *server) handleArchives(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	if r.URL.Query().Get("refresh") == "1" {
+		s.svc.InvalidateRemoteCache()
 	}
 	loc = s.svc.AnnotateLocalArchivesWithVPS(r.Context(), loc)
 	writeJSON(w, http.StatusOK, map[string]any{"local": loc})
@@ -774,11 +779,9 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	journals, _ := s.svc.ListJournals()
-	cleanPreview, _ := s.svc.CleanLeftovers(7*24*time.Hour, false)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"entries":  entries,
 		"journals": journals,
-		"clean":    cleanPreview,
 	})
 }
 

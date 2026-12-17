@@ -25,13 +25,17 @@ const (
 // or where user intervention may be helpful.
 type ConflictInfo struct {
 	SessionKey   string `json:"session_key,omitempty"`
+	Profile      string `json:"profile,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Project      string `json:"project,omitempty"`
 	Rel          string `json:"rel"`
 	LivePath     string `json:"live_path"`
 	LiveTime     string `json:"live_time,omitempty"`
 	ArchiveTime  string `json:"archive_time,omitempty"`
 	LiveTurns    int    `json:"live_turns,omitempty"`
 	ArchiveTurns int    `json:"archive_turns,omitempty"`
-	Suggested    string `json:"suggested"` // "keep" or "replace"
+	Suggested    string `json:"suggested"`        // "keep" or "replace"
+	Choice       string `json:"choice,omitempty"` // "", "live", or "archive"
 	Reason       string `json:"reason"`
 }
 
@@ -61,24 +65,23 @@ func decideFile(policy string, choices map[string]string, sessionKey, rel, liveP
 	}
 
 	// 2. Explicit user override per session key or relative file path.
+	userChoice := ""
 	if len(choices) > 0 {
 		for _, k := range []string{rel, sessionKey} {
 			if k == "" {
 				continue
 			}
-			switch choices[k] {
-			case "archive":
-				return fileDecision{action: "replace", reason: "user selected archive copy"}
-			case "live":
-				return fileDecision{action: "keep", reason: "user kept live copy"}
+			if c := choices[k]; c == "archive" || c == "live" {
+				userChoice = c
+				break
 			}
 		}
 	}
 
-	if pol == PolicySkipExisting {
+	if userChoice == "" && pol == PolicySkipExisting {
 		return fileDecision{action: "keep", reason: "skip-existing policy"}
 	}
-	if pol == PolicyPreferArchive {
+	if userChoice == "" && pol == PolicyPreferArchive {
 		return fileDecision{action: "replace", reason: "prefer-archive policy"}
 	}
 
@@ -94,7 +97,21 @@ func decideFile(policy string, choices map[string]string, sessionKey, rel, liveP
 	archTurns := archiveRichness(archived, archRow)
 
 	liveNewer := !liveTime.IsZero() && !archTime.IsZero() && liveTime.After(archTime.Add(2*time.Second))
-	archNewer := !liveTime.IsZero() && !archTime.IsZero() && archTime.After(liveTime.Add(2*time.Second))
+
+	var smartConflict *ConflictInfo
+	if pol == PolicySmart {
+		smartConflict = buildSmartConflict(sessionKey, rel, livePath, liveTime, archTime, liveTurns, archTurns, liveNewer)
+	}
+
+	if userChoice != "" {
+		if smartConflict != nil {
+			smartConflict.Choice = userChoice
+		}
+		if userChoice == "archive" {
+			return fileDecision{action: "replace", reason: "user selected archive copy", conflict: smartConflict}
+		}
+		return fileDecision{action: "keep", reason: "user kept live copy", conflict: smartConflict}
+	}
 
 	if pol == PolicyKeepRicher {
 		if liveTurns > 0 || archTurns > 0 {
@@ -128,42 +145,39 @@ func decideFile(policy string, choices map[string]string, sessionKey, rel, liveP
 	}
 
 	// PolicySmart: semantic timestamp + richness divergence guardrail.
+	if smartConflict != nil {
+		return fileDecision{action: "keep", reason: smartConflict.Reason, conflict: smartConflict}
+	}
 	if liveNewer {
-		if liveTurns > 0 && archTurns > liveTurns {
-			c := &ConflictInfo{
-				SessionKey:   sessionKey,
-				Rel:          rel,
-				LivePath:     livePath,
-				LiveTime:     liveTime.UTC().Format(time.RFC3339),
-				ArchiveTime:  archTime.UTC().Format(time.RFC3339),
-				LiveTurns:    liveTurns,
-				ArchiveTurns: archTurns,
-				Suggested:    "keep",
-				Reason:       "live copy is newer, but archive has more turns/steps (possible clock skew or diverged branches)",
-			}
-			return fileDecision{action: "keep", reason: c.Reason, conflict: c}
-		}
 		return fileDecision{action: "keep", reason: "live copy is newer"}
 	}
 
-	if archNewer || (!liveNewer && !archNewer) {
-		if archTurns > 0 && liveTurns > archTurns {
-			c := &ConflictInfo{
-				SessionKey:   sessionKey,
-				Rel:          rel,
-				LivePath:     livePath,
-				LiveTime:     liveTime.UTC().Format(time.RFC3339),
-				ArchiveTime:  archTime.UTC().Format(time.RFC3339),
-				LiveTurns:    liveTurns,
-				ArchiveTurns: archTurns,
-				Suggested:    "keep",
-				Reason:       "archive appears newer, but live copy has more turns/steps (kept live to prevent data loss)",
-			}
-			return fileDecision{action: "keep", reason: c.Reason, conflict: c}
-		}
-	}
-
 	return fileDecision{action: "replace"}
+}
+
+func buildSmartConflict(sessionKey, rel, livePath string, liveTime, archTime time.Time, liveTurns, archTurns int, liveNewer bool) *ConflictInfo {
+	var reason string
+	if liveNewer {
+		if liveTurns > 0 && archTurns > liveTurns {
+			reason = "live copy is newer, but archive has more turns/steps (possible clock skew or diverged branches)"
+		}
+	} else if archTurns > 0 && liveTurns > archTurns {
+		reason = "archive appears newer, but live copy has more turns/steps (kept live to prevent data loss)"
+	}
+	if reason == "" {
+		return nil
+	}
+	return &ConflictInfo{
+		SessionKey:   sessionKey,
+		Rel:          rel,
+		LivePath:     livePath,
+		LiveTime:     liveTime.UTC().Format(time.RFC3339),
+		ArchiveTime:  archTime.UTC().Format(time.RFC3339),
+		LiveTurns:    liveTurns,
+		ArchiveTurns: archTurns,
+		Suggested:    "keep",
+		Reason:       reason,
+	}
 }
 
 func walAwareModTime(livePath string) time.Time {

@@ -97,3 +97,81 @@ func TestPreflightReportsRunningAndWritable(t *testing.T) {
 		t.Fatalf("expected preflight pass, got %+v", rep)
 	}
 }
+
+func TestConflictInfoIncludesConversationIdentityAndPreservesChoice(t *testing.T) {
+	e := setupSessions(t)
+	arch, _, err := backup.Run(backup.Options{
+		Sessions: []string{"antigravity:a"},
+		Dest:     e.dest,
+		Procs:    noProcs,
+		Versions: noVersions,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Live DB has a newer timestamp but fewer steps (4 vs archive's 12) and modified a.db.
+	sdb := filepath.Join(e.ag, "conversation_summaries.db")
+	execDB(t, sdb, `UPDATE conversation_summaries SET step_count=4, last_modified_time='2026-11-20 10:00:00+00:00', last_user_input_time='2026-11-20 10:00:00+00:00' WHERE conversation_id='a'`)
+	makeDB(t, filepath.Join(e.ag, "conversations", "a.db"), "live-modified")
+
+	// Default smart plan flags conflict with session metadata.
+	dry, err := Run(Options{
+		Archive:    arch,
+		Sessions:   []string{"antigravity:a"},
+		Yes:        false,
+		SafetyDest: filepath.Join(e.dest, "pre"),
+		Procs:      noProcs,
+		Policy:     PolicySmart,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conflicts []ConflictInfo
+	for _, rp := range dry.Plan {
+		conflicts = append(conflicts, rp.Conflicts...)
+	}
+	if len(conflicts) == 0 {
+		t.Fatalf("expected diverged conflict in smart dry run, got plan=%+v", dry.Plan)
+	}
+	c := conflicts[0]
+	if c.Profile != "antigravity" || c.Title != "Alpha conversation" || c.Project != "JB Site" {
+		t.Fatalf("expected conversation identity on ConflictInfo, got %+v", c)
+	}
+	if c.LiveTurns != 4 || c.ArchiveTurns != 12 || c.Choice != "" {
+		t.Fatalf("unexpected conflict metrics/choice: %+v", c)
+	}
+
+	// Overriding with "archive" keeps the conflict visible with Choice="archive" and schedules replacement.
+	over, err := Run(Options{
+		Archive:         arch,
+		Sessions:        []string{"antigravity:a"},
+		Yes:             false,
+		SafetyDest:      filepath.Join(e.dest, "pre"),
+		Procs:           noProcs,
+		Policy:          PolicySmart,
+		ConflictChoices: map[string]string{c.Rel: "archive"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var overConflicts []ConflictInfo
+	var replaced []string
+	for _, rp := range over.Plan {
+		overConflicts = append(overConflicts, rp.Conflicts...)
+		replaced = append(replaced, rp.Replace...)
+	}
+	if len(overConflicts) != 1 || overConflicts[0].Choice != "archive" {
+		t.Fatalf("expected overridden conflict kept with Choice=archive, got %+v", overConflicts)
+	}
+	foundReplace := false
+	for _, rel := range replaced {
+		if rel == c.Rel {
+			foundReplace = true
+			break
+		}
+	}
+	if !foundReplace {
+		t.Fatalf("expected %s in Replace after archive override, got %v", c.Rel, replaced)
+	}
+}

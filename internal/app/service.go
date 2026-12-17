@@ -159,13 +159,31 @@ type DirEntry struct {
 
 // Service coordinates SessionBridge operations across CLI, TUI, and Desktop GUI.
 type Service struct {
-	mu          sync.RWMutex
-	cfgPath     string
-	cfg         config.Config
-	secrets     config.Secrets
-	state       config.State
-	procsLister proc.Lister
-	procKiller  func(int) error
+	mu             sync.RWMutex
+	cfgPath        string
+	cfg            config.Config
+	secrets        config.Secrets
+	state          config.State
+	procsLister    proc.Lister
+	procKiller     func(int) error
+	remoteMu       sync.Mutex
+	remoteCache    []remote.RemoteArchive
+	remoteCacheAt  time.Time
+	remoteCacheKey string
+}
+
+// InvalidateRemoteCache clears the cached remote archive listing.
+func (s *Service) InvalidateRemoteCache() {
+	s.remoteMu.Lock()
+	s.remoteCache = nil
+	s.remoteCacheAt = time.Time{}
+	s.remoteCacheKey = ""
+	s.remoteMu.Unlock()
+}
+
+func (s *Service) remoteCacheID() string {
+	cfg := s.Config()
+	return fmt.Sprintf("%s:%d:%s:%s", cfg.Remote.Host, cfg.Remote.Port, cfg.Remote.User, cfg.Remote.RemoteDir)
 }
 
 // SetProcHooks overrides process listing and termination (primarily for tests).
@@ -217,6 +235,7 @@ func (s *Service) SaveConfig(c config.Config) error {
 		return err
 	}
 	s.cfg = c
+	s.InvalidateRemoteCache()
 	return nil
 }
 
@@ -249,6 +268,7 @@ func (s *Service) UpdateSecrets(remotePass, keyPass, archPass *string) error {
 		return err
 	}
 	s.secrets = sec
+	s.InvalidateRemoteCache()
 	return nil
 }
 
@@ -457,11 +477,23 @@ func (s *Service) AnnotateLocalArchivesWithVPS(ctx context.Context, list []Local
 	if len(list) == 0 || s.Config().Remote.Host == "" {
 		return list
 	}
-	subCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	rem, err := s.RemoteList(subCtx)
-	if err != nil {
-		return list
+	key := s.remoteCacheID()
+	s.remoteMu.Lock()
+	var rem []remote.RemoteArchive
+	cached := s.remoteCacheKey == key && time.Since(s.remoteCacheAt) < 30*time.Second && s.remoteCache != nil
+	if cached {
+		rem = s.remoteCache
+	}
+	s.remoteMu.Unlock()
+
+	if !cached {
+		subCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		var err error
+		rem, err = s.RemoteList(subCtx)
+		if err != nil {
+			return list
+		}
 	}
 	byBase := make(map[string]string, len(rem))
 	for _, r := range rem {
@@ -974,7 +1006,16 @@ func (s *Service) RemoteList(ctx context.Context) ([]remote.RemoteArchive, error
 		return nil, err
 	}
 	cacheDir := filepath.Join(filepath.Dir(s.cfgPath), "remote-cache")
-	return c.List(ctx, cacheDir)
+	rem, err := c.List(ctx, cacheDir)
+	if err == nil {
+		key := s.remoteCacheID()
+		s.remoteMu.Lock()
+		s.remoteCache = rem
+		s.remoteCacheAt = time.Now()
+		s.remoteCacheKey = key
+		s.remoteMu.Unlock()
+	}
+	return rem, err
 }
 
 // RemoteUpload uploads an existing local archive to the HostTier VPC.
@@ -985,6 +1026,9 @@ func (s *Service) RemoteUpload(ctx context.Context, localPath string, prog progr
 	}
 	start := time.Now()
 	rpath, err := c.Upload(ctx, localPath, prog)
+	if err == nil {
+		s.InvalidateRemoteCache()
+	}
 	status, errMsg := "ok", ""
 	if err != nil {
 		status, errMsg = "error", err.Error()
@@ -1032,11 +1076,21 @@ func (s *Service) RemoteDelete(ctx context.Context, remoteName string) error {
 	if err != nil {
 		return err
 	}
-	return c.Delete(ctx, remoteName)
+	if err := c.Delete(ctx, remoteName); err != nil {
+		return err
+	}
+	s.InvalidateRemoteCache()
+	return nil
 }
 
 // KnownProjectFolders returns existing local project folders from sessions, pathmap, and recent targets.
 func (s *Service) KnownProjectFolders() []string {
+	ss, _ := s.ScanSessions(nil)
+	return s.KnownProjectFoldersFrom(ss)
+}
+
+// KnownProjectFoldersFrom extracts existing local project folders from an already-scanned session slice.
+func (s *Service) KnownProjectFoldersFrom(ss []catalog.Session) []string {
 	cfg := s.Config()
 	st := s.State()
 	seen := map[string]bool{}
@@ -1050,10 +1104,8 @@ func (s *Service) KnownProjectFolders() []string {
 			out = append(out, p)
 		}
 	}
-	if ss, err := s.ScanSessions(nil); err == nil {
-		for _, sess := range ss {
-			add(sess.ProjectPath)
-		}
+	for _, sess := range ss {
+		add(sess.ProjectPath)
 	}
 	for _, pair := range cfg.PathMap {
 		if runtime.GOOS == "windows" {

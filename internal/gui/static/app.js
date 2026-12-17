@@ -228,27 +228,67 @@ function switchView(name) {
   if (name === 'settings') renderSettings();
 }
 
-function applyTheme(theme) {
-  document.body.setAttribute('data-theme', theme);
+const THEMES = [
+  { id: 'dark', name: 'Slate Dark', desc: 'Cool slate & teal', swatches: ['#0f1216', '#161a20', '#0f766e'] },
+  { id: 'light', name: 'Daylight', desc: 'Clean crisp paper', swatches: ['#f3f5f8', '#ffffff', '#0f766e'] },
+  { id: 'editorial', name: 'Warm Editorial', desc: 'Cream paper, vermilion & serif', swatches: ['#f6f1e7', '#fdfaf4', '#b84323'] },
+  { id: 'midnight', name: 'Midnight Brass', desc: 'Obsidian & burnished brass', swatches: ['#0b0a10', '#14121b', '#c98a1f'] },
+  { id: 'moss', name: 'Nordic Moss', desc: 'Deep pine & eucalyptus', swatches: ['#0e1613', '#15201c', '#237a57'] },
+];
+
+function setThemePopoverOpen(open) {
   const btn = document.getElementById('themeBtn');
-  if (btn) {
-    const isLight = theme === 'light';
-    btn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
-    const lbl = isLight ? 'Switch to dark theme' : 'Switch to light theme';
-    btn.setAttribute('aria-label', lbl);
-    btn.setAttribute('title', lbl);
-  }
-  try { localStorage.setItem('sb-theme', theme); } catch {}
+  const pop = document.getElementById('themePopover');
+  if (!btn || !pop) return;
+  if (open) setProcPopoverOpen(false);
+  pop.classList.toggle('hidden', !open);
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function renderThemePopover(activeId) {
+  const pop = document.getElementById('themePopover');
+  if (!pop) return;
+  pop.innerHTML = THEMES.map(t => {
+    const active = t.id === activeId;
+    return `<button class="theme-opt${active ? ' active' : ''}" type="button" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-theme-id="${esc(t.id)}">
+      <span class="theme-swatch" aria-hidden="true">${t.swatches.map(c => `<span style="background:${c}"></span>`).join('')}</span>
+      <span class="theme-opt-meta">
+        <span class="theme-opt-name">${esc(t.name)}</span>
+        <span class="theme-opt-desc">${esc(t.desc)}</span>
+      </span>
+      <span class="theme-opt-check" aria-hidden="true">${ICO.ok}</span>
+    </button>`;
+  }).join('');
+}
+
+function applyTheme(theme) {
+  const def = THEMES.find(t => t.id === theme) || THEMES[0];
+  document.body.setAttribute('data-theme', def.id);
+  const lbl = document.getElementById('themeBtnLabel');
+  if (lbl) lbl.textContent = def.name;
+  renderThemePopover(def.id);
+  try { localStorage.setItem('sb-theme', def.id); } catch {}
 }
 
 try {
   const savedTheme = localStorage.getItem('sb-theme');
-  if (savedTheme === 'light' || savedTheme === 'dark') applyTheme(savedTheme);
-} catch {}
+  applyTheme(savedTheme || 'dark');
+} catch {
+  applyTheme('dark');
+}
 
-document.getElementById('themeBtn').addEventListener('click', () => {
-  const cur = document.body.getAttribute('data-theme');
-  applyTheme(cur === 'dark' ? 'light' : 'dark');
+document.getElementById('themeBtn').addEventListener('click', e => {
+  e.stopPropagation();
+  const pop = document.getElementById('themePopover');
+  if (!pop) return;
+  setThemePopoverOpen(pop.classList.contains('hidden'));
+});
+
+document.getElementById('themePopover')?.addEventListener('click', e => {
+  const opt = e.target.closest('.theme-opt[data-theme-id]');
+  if (!opt) return;
+  applyTheme(opt.dataset.themeId);
+  setThemePopoverOpen(false);
 });
 
 document.getElementById('switchTuiBtn').addEventListener('click', () => {
@@ -284,7 +324,11 @@ async function bootstrap() {
   if (buildEl) buildEl.textContent = data.build || '';
   const startView = new URLSearchParams(location.search).get('view');
   if (startView && document.getElementById('view-' + startView)) switchView(startView);
-  await loadBackupSessions();
+  if (Array.isArray(data.sessions)) {
+    applyBackupSessions(data.sessions);
+  } else {
+    await loadBackupSessions();
+  }
   renderHome();
   loadSyncStatus();
   loadAutoSyncStatus();
@@ -326,6 +370,7 @@ function setProcPopoverOpen(open) {
   const badge = document.getElementById('procBadge');
   const pop = document.getElementById('procPopover');
   if (!badge || !pop) return;
+  if (open) setThemePopoverOpen(false);
   pop.classList.toggle('hidden', !open);
   badge.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
@@ -396,7 +441,7 @@ function resetKillButtonState(btn, running) {
   }
   const profileName = btn.dataset.killProfile;
   const label = killTargetLabel(profileName);
-  const isBarBtn = btn.closest('#restoreKillBar') !== null;
+  const isBarBtn = btn.closest('.restore-kill-bar') !== null;
   delete btn.dataset.armed;
   btn.classList.remove('btn-danger', 'is-armed', 'is-busy');
   if (running) {
@@ -422,13 +467,15 @@ function resetKillButtonState(btn, running) {
   }
 }
 
-function renderRestoreKillBar() {
-  const bar = document.getElementById('restoreKillBar');
-  if (!bar) return;
-  bar.querySelectorAll('.kill-app-btn').forEach(btn => {
+function renderKillBars() {
+  document.querySelectorAll('.restore-kill-bar .kill-app-btn').forEach(btn => {
     if (btn.classList.contains('is-busy') || btn.dataset.armed === '1') return;
     resetKillButtonState(btn, isKillTargetRunning(btn.dataset.killProfile));
   });
+}
+
+function renderRestoreKillBar() {
+  renderKillBars();
 }
 
 async function handleForceKillClick(btn) {
@@ -480,9 +527,11 @@ async function handleForceKillClick(btn) {
   }
 }
 
-document.getElementById('restoreKillBar')?.addEventListener('click', e => {
-  const btn = e.target.closest('.kill-app-btn');
-  if (btn) handleForceKillClick(btn);
+document.querySelectorAll('.restore-kill-bar').forEach(bar => {
+  bar.addEventListener('click', e => {
+    const btn = e.target.closest('.kill-app-btn');
+    if (btn) handleForceKillClick(btn);
+  });
 });
 
 document.getElementById('procBadge').addEventListener('click', e => {
@@ -495,8 +544,14 @@ document.getElementById('procBadge').addEventListener('click', e => {
 document.addEventListener('click', e => {
   const wrap = document.getElementById('procBadgeWrap');
   const pop = document.getElementById('procPopover');
-  if (!wrap || !pop || pop.classList.contains('hidden')) return;
-  if (!wrap.contains(e.target)) setProcPopoverOpen(false);
+  if (wrap && pop && !pop.classList.contains('hidden') && !wrap.contains(e.target)) {
+    setProcPopoverOpen(false);
+  }
+  const tWrap = document.getElementById('themePickerWrap');
+  const tPop = document.getElementById('themePopover');
+  if (tWrap && tPop && !tPop.classList.contains('hidden') && !tWrap.contains(e.target)) {
+    setThemePopoverOpen(false);
+  }
 });
 
 document.addEventListener('keydown', e => {
@@ -507,6 +562,11 @@ document.addEventListener('keydown', e => {
   if (pop && !pop.classList.contains('hidden')) {
     setProcPopoverOpen(false);
     document.getElementById('procBadge').focus();
+  }
+  const tPop = document.getElementById('themePopover');
+  if (tPop && !tPop.classList.contains('hidden')) {
+    setThemePopoverOpen(false);
+    document.getElementById('themeBtn').focus();
   }
 });
 
@@ -887,9 +947,29 @@ async function executeDeleteSessions(sessions) {
       notify('Warnings: ' + warnings.join('; '), 'err');
     }
   } catch (err) {
+    const msgLower = (err.message || '').toLowerCase();
+    const blockers = [];
+    if (msgLower.includes('claude-code')) blockers.push('claude-code');
+    if (msgLower.includes('antigravity')) blockers.push('antigravity');
+    const buttons = blockers.map(kp => ({
+      label: `Force Kill ${killTargetLabel(kp)}`,
+      cls: 'btn-danger',
+      onClick: async () => {
+        try {
+          const res = await api('/api/processes/kill', { method: 'POST', body: { profile: kp } });
+          state.running = res.running || {};
+          renderProcBadge();
+          closeModal();
+          notify(`Closed ${killTargetLabel(kp)}. You can delete the session now.`, 'ok');
+        } catch (kerr) {
+          notify(kerr.message, 'err');
+        }
+      },
+    }));
+    buttons.push({ label: 'Close', cls: 'btn-primary', onClick: closeModal });
     showModal('Could Not Delete Session', `
       <div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>
-    `, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }], { danger: true });
+    `, buttons, { danger: true });
   }
 }
 
@@ -950,9 +1030,8 @@ function attachSearchHaystacks(sessions) {
   }
 }
 
-async function loadBackupSessions() {
-  const res = await api('/api/sessions');
-  state.backupSessions = res.sessions || [];
+function applyBackupSessions(sessions) {
+  state.backupSessions = sessions || [];
   attachSearchHaystacks(state.backupSessions);
 
   backupSessionByKey.clear();
@@ -965,6 +1044,11 @@ async function loadBackupSessions() {
     state.backupOpen.add(state.backupSessions[0]._groupLabel);
   }
   renderBackupTree();
+}
+
+async function loadBackupSessions() {
+  const res = await api('/api/sessions');
+  applyBackupSessions(res.sessions || []);
 }
 
 function groupSessions(sessions, appFilter, textFilter, sortMode) {
@@ -1468,7 +1552,7 @@ function showBackupResult(sum) {
 
 document.getElementById('srcLocalBtn').onclick = () => { state.restoreSource = 'local'; toggleSourceTabs(); loadArchives(); };
 document.getElementById('srcRemoteBtn').onclick = () => { state.restoreSource = 'remote'; toggleSourceTabs(); loadArchives(); };
-document.getElementById('refreshArchivesBtn').onclick = loadArchives;
+document.getElementById('refreshArchivesBtn').onclick = () => loadArchives(true);
 
 function toggleSourceTabs() {
   const isLoc = state.restoreSource === 'local';
@@ -1995,14 +2079,18 @@ function openDeleteLocalArchiveModal(a) {
   `, buttons, { danger: true });
 }
 
-async function loadArchives() {
+async function loadArchives(explicitRefresh = false) {
   const wrap = document.getElementById('archivesList');
-  wrap.innerHTML = '<div class="archive-loading muted">Loading archives…</div>';
-  archiveManifestByKey.clear();
+  const hasWarmLocal = state.restoreSource === 'local' && state.localArchives.length > 0 && !explicitRefresh;
+  if (!hasWarmLocal) {
+    wrap.innerHTML = '<div class="archive-loading muted">Loading archives…</div>';
+  }
   try {
     if (state.restoreSource === 'local') {
       const dest = document.getElementById('backupDestInput').value.trim() || state.config.dest;
-      const res = await api('/api/archives?source=local&dest=' + encodeURIComponent(dest));
+      const q = '/api/archives?source=local&dest=' + encodeURIComponent(dest) + (explicitRefresh ? '&refresh=1' : '');
+      const res = await api(q);
+      archiveManifestByKey.clear();
       state.localArchives = res.local || [];
       if (!state.localArchives.length) {
         wrap.innerHTML = renderEmptyState(
@@ -2546,52 +2634,165 @@ async function runPreflightAndPlan() {
     }
 
     const sum = await api('/api/restore/plan', { method: 'POST', body: payload });
-    applyBtn.disabled = false;
-    planHeading.textContent = `Dry-Run Plan (${sum.policy})`;
-
-    const conflictsHtml = !(sum.conflicts && sum.conflicts.length) ? '' : `
-      <h2 class="sub-heading">Diverged Conflicts (${sum.conflicts.length})</h2>
-      <table class="tbl"><thead><tr><th>File</th><th>Reason</th><th>Turns / Steps</th><th>Action</th></tr></thead><tbody>` +
-      sum.conflicts.map(c => `<tr>
-        <td data-label="File"><code>${esc(c.rel)}</code></td>
-        <td data-label="Reason">${esc(c.reason)}</td>
-        <td data-label="Turns / Steps">Live: ${c.live_turns || '?'} · Archive: ${c.archive_turns || '?'}</td>
-        <td data-label="Action">
-          <select class="conflict-ovr" data-rel="${esc(c.rel)}">
-            <option value="">Default (${esc(c.suggested)})</option>
-            <option value="live" ${state.conflictChoices[c.rel] === 'live' ? 'selected' : ''}>Keep Live</option>
-            <option value="archive" ${state.conflictChoices[c.rel] === 'archive' ? 'selected' : ''}>Use Archive</option>
-          </select>
-        </td>
-      </tr>`).join('') + '</tbody></table>';
-
-    const rootsHtml = (sum.plan || []).map(rp => `<div class="plan-root-row">
-      <strong>${esc(appPretty(rp.Profile))}</strong>
-      ${ICO.arrowRight}
-      <code>${esc(rp.Dir)}</code>
-      <span class="muted num">(+${(rp.Add || []).length} add, ${(rp.Replace || []).length} update, ${(rp.Identical || []).length} identical, ${(rp.Kept || []).length} kept)</span>
-    </div>`).join('');
-
-    planEl.innerHTML = `
-      <div class="summary-strip">
-        <div class="stat-pair"><strong>+${sum.added}</strong><span class="muted">add</span></div>
-        <div class="stat-pair"><strong>${sum.updated}</strong><span class="muted">update</span></div>
-        <div class="stat-pair"><strong>${sum.identical}</strong><span class="muted">identical</span></div>
-        <div class="stat-pair"><strong>${sum.kept}</strong><span class="muted">kept live</span></div>
-      </div>
-      ${rootsHtml}
-      ${conflictsHtml}`;
-
-    planEl.querySelectorAll('.conflict-ovr').forEach(sel => {
-      sel.onchange = () => {
-        if (sel.value) state.conflictChoices[sel.dataset.rel] = sel.value;
-        else delete state.conflictChoices[sel.dataset.rel];
-        runPreflightAndPlan();
-      };
-    });
+    renderRestorePlan(sum);
   } catch (err) {
     planEl.innerHTML = `<div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>`;
   }
+}
+
+function currentRestorePayload() {
+  return {
+    archive: state.currentArchive.path,
+    sessions: Array.from(state.restoreSelected),
+    targets: Object.assign({}, state.defaultTargets, state.destTargets),
+    policy: document.getElementById('conflictPolicySelect').value,
+    conflict_choices: state.conflictChoices,
+  };
+}
+
+async function refreshRestorePlanOnly() {
+  const planEl = document.getElementById('planSummaryCard');
+  try {
+    const sum = await api('/api/restore/plan', { method: 'POST', body: currentRestorePayload() });
+    renderRestorePlan(sum);
+  } catch (err) {
+    planEl.innerHTML = `<div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>`;
+  }
+}
+
+function renderRestorePlan(sum) {
+  const planHeading = document.getElementById('planHeading');
+  const planEl = document.getElementById('planSummaryCard');
+  const applyBtn = document.getElementById('applyRestoreBtn');
+  applyBtn.disabled = false;
+  planHeading.textContent = `Dry-Run Plan (${sum.policy})`;
+
+  const sessByKey = new Map((state.archiveSessions || []).map(s => [s.Key, s]));
+  const conflicts = sum.conflicts || [];
+  const conflictCounts = { live: 0, archive: 0, overrides: 0 };
+  for (const c of conflicts) {
+    const ch = state.conflictChoices[c.rel] || c.choice || '';
+    if (ch) conflictCounts.overrides++;
+    const eff = ch || (c.suggested === 'replace' ? 'archive' : 'live');
+    conflictCounts[eff]++;
+  }
+
+  const fmtConflictDate = iso => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime()) || d.getUTCFullYear() <= 1970) return '—';
+    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  };
+
+  const shortConflictReason = c => {
+    const r = c.reason || '';
+    if (r.includes('live copy is newer, but archive has more turns')) return 'Live is newer, but archive has more turns';
+    if (r.includes('archive appears newer, but live copy has more turns')) return 'Archive is newer, but live has more turns';
+    return r;
+  };
+
+  const allLive = conflicts.length > 0 && conflicts.every(c => (state.conflictChoices[c.rel] || c.choice || '') === 'live');
+  const allArchive = conflicts.length > 0 && conflicts.every(c => (state.conflictChoices[c.rel] || c.choice || '') === 'archive');
+
+  const conflictsHtml = !conflicts.length ? '' : `
+    <div class="conflicts-section">
+      <div class="conflicts-head">
+        <div class="conflicts-title-group">
+          <h3 class="sub-heading">Diverged Conflicts (${conflicts.length})</h3>
+          <span class="conflicts-summary muted num">${conflictCounts.live} keep live · ${conflictCounts.archive} use archive</span>
+        </div>
+        <div class="conflicts-bulk-actions" role="group" aria-label="Bulk conflict decisions">
+          <button id="conflictAllLiveBtn" class="btn btn-sm btn-secondary" type="button" ${allLive ? 'disabled' : ''}>Keep Live for all</button>
+          <button id="conflictAllArchiveBtn" class="btn btn-sm btn-secondary" type="button" ${allArchive ? 'disabled' : ''}>Use Archive for all</button>
+          <button id="conflictResetBtn" class="btn btn-sm btn-ghost" type="button" ${conflictCounts.overrides === 0 ? 'disabled' : ''}>Reset to Default</button>
+        </div>
+      </div>
+      <div class="conflict-list">
+        ${conflicts.map(c => {
+          const sess = c.session_key ? sessByKey.get(c.session_key) : null;
+          const prof = c.profile || (sess && sess.Profile) || '';
+          const title = c.title || (sess && sess.Title) || pathBaseName(c.rel);
+          const proj = c.project || (sess && sess.Project) || '';
+          const activeChoice = state.conflictChoices[c.rel] || c.choice || '';
+          const liveTurns = c.live_turns || 0;
+          const archTurns = c.archive_turns || 0;
+          const liveRicher = liveTurns > archTurns;
+          const archRicher = archTurns > liveTurns;
+          const suggestedLabel = c.suggested === 'replace' ? 'Use Archive' : 'Keep Live';
+          const metaParts = [];
+          if (prof) metaParts.push(`<span>${esc(appPretty(prof))}</span>`);
+          if (proj) metaParts.push(`<span class="conflict-proj" title="${esc(proj)}">${esc(proj)}</span>`);
+          metaParts.push(`<code class="conflict-file" title="${esc(c.rel)}">${esc(pathBaseName(c.rel))}</code>`);
+          return `<div class="conflict-row${activeChoice ? ' is-overridden' : ''}" data-rel="${esc(c.rel)}">
+            <div class="conflict-ident">
+              <div class="conflict-title-line">
+                ${prof ? `<span class="tool-dot ${appClass(prof)}" aria-hidden="true"></span>` : ''}
+                <strong class="conflict-title" title="${esc(title)}">${esc(title)}</strong>
+              </div>
+              <div class="conflict-meta muted">${metaParts.join('<span aria-hidden="true">·</span>')}</div>
+              <div class="conflict-reason muted">${esc(shortConflictReason(c))}</div>
+            </div>
+            <div class="conflict-compare">
+              <div class="conflict-side${liveRicher ? ' is-richer' : ''}">
+                <span class="conflict-side-label">Live</span>
+                <span class="conflict-turns num">${liveTurns ? `${liveTurns} ${liveTurns === 1 ? 'turn' : 'turns'}` : '?'}</span>
+                <span class="conflict-time muted num">${esc(fmtConflictDate(c.live_time))}</span>
+              </div>
+              <div class="conflict-side${archRicher ? ' is-richer' : ''}">
+                <span class="conflict-side-label">Archive</span>
+                <span class="conflict-turns num">${archTurns ? `${archTurns} ${archTurns === 1 ? 'turn' : 'turns'}` : '?'}</span>
+                <span class="conflict-time muted num">${esc(fmtConflictDate(c.archive_time))}</span>
+              </div>
+            </div>
+            <div class="conflict-decision">
+              <div class="seg-group conflict-seg" role="group" aria-label="Decision for ${esc(title)}">
+                <button class="seg-btn conflict-seg-btn${activeChoice === '' ? ' active' : ''}" type="button" data-rel="${esc(c.rel)}" data-choice="" aria-pressed="${activeChoice === '' ? 'true' : 'false'}" title="Use suggested default (${esc(suggestedLabel)})">Default</button>
+                <button class="seg-btn conflict-seg-btn is-live${activeChoice === 'live' ? ' active' : ''}" type="button" data-rel="${esc(c.rel)}" data-choice="live" aria-pressed="${activeChoice === 'live' ? 'true' : 'false'}">Keep Live</button>
+                <button class="seg-btn conflict-seg-btn is-archive${activeChoice === 'archive' ? ' active' : ''}" type="button" data-rel="${esc(c.rel)}" data-choice="archive" aria-pressed="${activeChoice === 'archive' ? 'true' : 'false'}">Use Archive</button>
+              </div>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+
+  const rootsHtml = (sum.plan || []).map(rp => `<div class="plan-root-row">
+    <strong>${esc(appPretty(rp.Profile))}</strong>
+    ${ICO.arrowRight}
+    <code>${esc(rp.Dir)}</code>
+    <span class="muted num">(+${(rp.Add || []).length} add, ${(rp.Replace || []).length} update, ${(rp.Identical || []).length} identical, ${(rp.Kept || []).length} kept)</span>
+  </div>`).join('');
+
+  planEl.innerHTML = `
+    <div class="summary-strip">
+      <div class="stat-pair"><strong>+${sum.added}</strong><span class="muted">add</span></div>
+      <div class="stat-pair"><strong>${sum.updated}</strong><span class="muted">update</span></div>
+      <div class="stat-pair"><strong>${sum.identical}</strong><span class="muted">identical</span></div>
+      <div class="stat-pair"><strong>${sum.kept}</strong><span class="muted">kept live</span></div>
+    </div>
+    ${rootsHtml}
+    ${conflictsHtml}`;
+
+  planEl.querySelectorAll('.conflict-seg-btn').forEach(btn => {
+    btn.onclick = () => {
+      const rel = btn.dataset.rel;
+      const ch = btn.dataset.choice;
+      if (ch) state.conflictChoices[rel] = ch;
+      else delete state.conflictChoices[rel];
+      refreshRestorePlanOnly();
+    };
+  });
+
+  const bulkSet = ch => {
+    for (const c of conflicts) {
+      if (ch) state.conflictChoices[c.rel] = ch;
+      else delete state.conflictChoices[c.rel];
+    }
+    refreshRestorePlanOnly();
+  };
+  document.getElementById('conflictAllLiveBtn')?.addEventListener('click', () => bulkSet('live'));
+  document.getElementById('conflictAllArchiveBtn')?.addEventListener('click', () => bulkSet('archive'));
+  document.getElementById('conflictResetBtn')?.addEventListener('click', () => bulkSet(''));
 }
 
 document.getElementById('applyRestoreBtn').onclick = () => {

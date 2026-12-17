@@ -648,6 +648,9 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 					dec.reason = "rewrite paths for target folder"
 				}
 				if dec.conflict != nil {
+					dec.conflict.Profile = s.Profile
+					dec.conflict.Title = s.Title
+					dec.conflict.Project = s.Project
 					plans[i].Conflicts = append(plans[i].Conflicts, *dec.conflict)
 				}
 				switch dec.action {
