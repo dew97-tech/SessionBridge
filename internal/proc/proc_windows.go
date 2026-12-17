@@ -3,6 +3,8 @@
 package proc
 
 import (
+	"errors"
+	"os"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -38,4 +40,24 @@ func List() ([]Process, error) {
 		}
 	}
 	return out, nil
+}
+
+// Kill terminates pid and waits briefly for the process handle to signal exit.
+func Kill(pid int) error {
+	if pid <= 0 || pid == os.Getpid() {
+		return nil
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			return nil
+		}
+		return err
+	}
+	defer windows.CloseHandle(h)
+	if err := windows.TerminateProcess(h, 1); err != nil {
+		return err
+	}
+	_, _ = windows.WaitForSingleObject(h, 1000)
+	return nil
 }

@@ -379,6 +379,18 @@
                 <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
                 <span>Re-check</span>
               </button>
+              <div id="restoreKillBar" class="restore-kill-bar" aria-label="Force close running apps">
+                <button id="killClaudeCodeBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="claude-code" disabled>
+                  <span class="tool-dot app-claude" aria-hidden="true"></span>
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
+                  <span class="btn-label">Claude Code closed</span>
+                </button>
+                <button id="killAntigravityBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="antigravity" disabled>
+                  <span class="tool-dot app-ag" aria-hidden="true"></span>
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
+                  <span class="btn-label">Antigravity closed</span>
+                </button>
+              </div>
             </div>
             <h2 id="preflightHeading" class="section-heading">Pre-flight Checks</h2>
             <div id="preflightCard" class="panel"></div>

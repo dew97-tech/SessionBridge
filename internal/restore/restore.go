@@ -56,19 +56,19 @@ type KeptFile struct{ Rel, Reason string }
 
 // RootPlan is what will happen to one root.
 type RootPlan struct {
-	Profile   string
-	RootID    string
-	Dir       string
-	Root      profile.Root
-	Add       []string                   // in archive, not on disk
-	Replace   []string                   // in both, will overwrite (after quarantine)
-	Remove    []string                   // on disk (selected), not in archive -> quarantined
-	Identical []string                   // in both, identical SHA-256 -> skipped
-	Kept      []KeptFile                 // session mode: live copy kept
-	Conflicts []ConflictInfo             // diverged files flagged by smart policy
-	Warnings  []string                   // per-root warnings
+	Profile    string
+	RootID     string
+	Dir        string
+	Root       profile.Root               `json:"-"`
+	Add        []string                   // in archive, not on disk
+	Replace    []string                   // in both, will overwrite (after quarantine)
+	Remove     []string                   // on disk (selected), not in archive -> quarantined
+	Identical  []string                   // in both, identical SHA-256 -> skipped
+	Kept       []KeptFile                 // session mode: live copy kept
+	Conflicts  []ConflictInfo             // diverged files flagged by smart policy
+	Warnings   []string                   // per-root warnings
 	Dest       map[string]string          // archive rel -> target rel when they differ (project folder moved)
-	Rewrite    map[string]pathmap.Rewrite // archive rel -> path rewrite for its contents
+	Rewrite    map[string]pathmap.Rewrite `json:"-"` // archive rel -> path rewrite for its contents
 	ProjectIDs map[string]string
 	Kinds      map[string]string
 	Creating   bool

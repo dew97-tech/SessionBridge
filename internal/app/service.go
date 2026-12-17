@@ -165,6 +165,13 @@ type Service struct {
 	secrets     config.Secrets
 	state       config.State
 	procsLister proc.Lister
+	procKiller  func(int) error
+}
+
+// SetProcHooks overrides process listing and termination (primarily for tests).
+func (s *Service) SetProcHooks(lister proc.Lister, killer func(int) error) {
+	s.procsLister = lister
+	s.procKiller = killer
 }
 
 // New initializes a Service loading config, secrets, and state from cfgPath (or default path).
@@ -283,6 +290,59 @@ func (s *Service) listProcs() ([]proc.Process, error) {
 		return s.procsLister()
 	}
 	return proc.List()
+}
+
+// KillAppResult summarizes a force-close operation for a target app profile.
+type KillAppResult struct {
+	Profile string              `json:"profile"`
+	Killed  int                 `json:"killed"`
+	Running map[string][]string `json:"running"`
+}
+
+func (s *Service) killProc(pid int) error {
+	if s.procKiller != nil {
+		return s.procKiller(pid)
+	}
+	return proc.Kill(pid)
+}
+
+// KillApp terminates running processes matching the named profile and returns the updated running map.
+func (s *Service) KillApp(profileName string) (*KillAppResult, error) {
+	p, ok := profile.Get(profileName)
+	if !ok {
+		return nil, fmt.Errorf("unknown profile %q", profileName)
+	}
+	procs, err := s.listProcs()
+	if err != nil {
+		return nil, err
+	}
+	pids := profile.BusyPIDs(p, procs)
+	killed := 0
+	var firstErr error
+	for _, pid := range pids {
+		if kerr := s.killProc(pid); kerr != nil {
+			if firstErr == nil {
+				firstErr = kerr
+			}
+			continue
+		}
+		killed++
+	}
+	if killed > 0 && s.procKiller == nil {
+		time.Sleep(150 * time.Millisecond)
+	}
+	if firstErr != nil && killed == 0 {
+		return nil, firstErr
+	}
+	running, _ := s.RunningApps()
+	if running == nil {
+		running = map[string][]string{}
+	}
+	return &KillAppResult{
+		Profile: p.Name,
+		Killed:  killed,
+		Running: running,
+	}, firstErr
 }
 
 // RunningApps returns profile -> running process names.

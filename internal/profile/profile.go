@@ -26,7 +26,7 @@ type SQLRedact struct {
 // Root is one directory an app keeps data in.
 type Root struct {
 	ID         string
-	Candidates func() []string // first candidate containing a Marker wins
+	Candidates func() []string `json:"-"` // first candidate containing a Marker wins
 	Markers    []string
 	Include    []string // always backed up
 	Optional   []string // backed up with --optional
@@ -41,7 +41,7 @@ type Profile struct {
 	Name   string
 	Desc   string
 	Roots  []Root
-	Busy   func(proc.Process) bool // process belongs to this app
+	Busy   func(proc.Process) bool `json:"-"` // process belongs to this app
 	Counts map[string]string       // label -> pattern "<rootID>:<glob>" counted over archived files
 }
 
@@ -233,6 +233,22 @@ func BusyProcs(p Profile, procs []proc.Process) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// BusyPIDs returns sorted unique PIDs of running processes owned by the profile (excluding ourselves).
+func BusyPIDs(p Profile, procs []proc.Process) []int {
+	self := os.Getpid()
+	seen := map[int]bool{}
+	var out []int
+	for _, pr := range procs {
+		if pr.PID <= 1 || pr.PID == self || !p.Busy(pr) || seen[pr.PID] {
+			continue
+		}
+		seen[pr.PID] = true
+		out = append(out, pr.PID)
+	}
+	sort.Ints(out)
 	return out
 }
 

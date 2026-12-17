@@ -1969,6 +1969,7 @@ tr.archive-main-row td[data-label="File"] code {
 }
 
 .toast-ok { border-color: var(--ok-border); }
+.toast-warn { border-color: var(--warn-border); }
 .toast-err { border-color: var(--danger-border); }
 
 .hidden { display: none !important; }
@@ -3384,3 +3385,52 @@ select.is-invalid {
 .wizard-fields .field-label,
 .modal .field-label { display: flex; flex-direction: column; gap: var(--sp-1); }
 .wizard-fields details .field-label { margin-top: var(--sp-3); }
+
+/* Restore Step 4: inline force-kill controls for Claude Code & Antigravity */
+.restore-kill-bar {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.kill-app-btn .ico {
+  width: 14px;
+  height: 14px;
+}
+
+.kill-app-btn.is-closed {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.kill-app-btn.is-closed:disabled:not(.is-busy) {
+  opacity: 0.72;
+}
+
+.kill-app-btn.is-running {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+}
+
+.kill-app-btn.is-running:hover:not(:disabled) {
+  border-color: var(--danger-fg);
+  background: var(--danger-bg);
+}
+
+.preflight-kill-actions {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 720px) {
+  .restore-kill-bar {
+    margin-left: 0;
+    width: 100%;
+  }
+  .kill-app-btn {
+    min-height: 36px;
+  }
+}

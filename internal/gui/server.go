@@ -224,6 +224,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/sessions/delete", s.auth(s.post(s.handleDeleteSession)))
 	mux.HandleFunc("/api/sessions/delete-batch", s.auth(s.post(s.handleDeleteSessionsBatch)))
 	mux.HandleFunc("/api/processes", s.auth(s.handleProcesses))
+	mux.HandleFunc("/api/processes/kill", s.auth(s.post(s.handleKillProcess)))
 	mux.HandleFunc("/api/archives", s.auth(s.handleArchives))
 	mux.HandleFunc("/api/archives/clean", s.auth(s.post(s.handleCleanArchive)))
 	mux.HandleFunc("/api/archives/delete", s.auth(s.post(s.handleDeleteLocalArchive)))
@@ -376,8 +377,20 @@ func (s *server) handleJobs(w http.ResponseWriter, r *http.Request) {
 		flusher, _ := w.(http.Flusher)
 
 		send := func(snap jobSnapshot) bool {
-			b, _ := json.Marshal(snap)
-			_, err := fmt.Fprintf(w, "data: %s\n\n", b)
+			b, err := json.Marshal(snap)
+			if err != nil {
+				b, _ = json.Marshal(jobSnapshot{
+					ID:   snap.ID,
+					Kind: snap.Kind,
+					Done: true,
+					Error: &app.FriendlyErr{
+						Summary: "Failed to encode job result",
+						Hint:    err.Error(),
+					},
+				})
+				snap.Done = true
+			}
+			_, err = fmt.Fprintf(w, "data: %s\n\n", b)
 			if err != nil {
 				return false
 			}
@@ -496,6 +509,31 @@ func (s *server) handleProcesses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"running": running})
+}
+
+func (s *server) handleKillProcess(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Profile string `json:"profile"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	req.Profile = strings.TrimSpace(req.Profile)
+	if req.Profile == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("profile is required"))
+		return
+	}
+	res, err := s.svc.KillApp(req.Profile)
+	if err != nil {
+		if res == nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *server) handleArchives(w http.ResponseWriter, r *http.Request) {
@@ -1037,10 +1075,21 @@ func decodeJSON(r *http.Request, dst any) error {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		status = http.StatusInternalServerError
+		b, _ = json.Marshal(map[string]any{
+			"error": app.FriendlyErr{
+				Summary: "Internal serialization error",
+				Hint:    err.Error(),
+			},
+		})
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(b)
+	_, _ = w.Write([]byte("\n"))
 }
 
 func writeErr(w http.ResponseWriter, status int, err error) {

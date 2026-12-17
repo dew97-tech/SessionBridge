@@ -18,6 +18,7 @@ const ICO = {
   shieldCheck: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l5 2v4.1c0 3.3-2.1 5.6-5 6.5-2.9-.9-5-3.2-5-6.5V3.8l5-2z"/><path d="M5.6 8.2l1.7 1.7 3.2-3.4"/></svg>',
   clean: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>',
   download: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.8 7.3L8 10.5l3.2-3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/></svg>',
+  power: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>',
 };
 
 function setBtnLabel(btn, text) {
@@ -189,8 +190,10 @@ function renderEmptyState(icon, title, hint, actionHtml = '') {
 function notify(msg, kind = 'ok') {
   const region = document.getElementById('toastRegion');
   const el = document.createElement('div');
+  const tagCls = kind === 'ok' ? 'tag-ok' : (kind === 'warn' ? 'tag-warn' : 'tag-err');
+  const tagTxt = kind === 'ok' ? 'OK' : (kind === 'warn' ? 'Wait' : 'Error');
   el.className = `toast toast-${kind}`;
-  el.innerHTML = `<span class="tag ${kind === 'ok' ? 'tag-ok' : 'tag-err'}">${kind === 'ok' ? 'OK' : 'Error'}</span><span>${esc(msg)}</span>`;
+  el.innerHTML = `<span class="tag ${tagCls}">${tagTxt}</span><span>${esc(msg)}</span>`;
   region.appendChild(el);
   const removeNow = () => { if (el.isConnected) el.remove(); };
   setTimeout(() => {
@@ -368,7 +371,119 @@ function renderProcBadge() {
     }
   }
   prevRunningCount = keys.length;
+  renderRestoreKillBar();
 }
+
+function isKillTargetRunning(profileName, runningMap = state.running) {
+  if (!runningMap) return false;
+  if (profileName === 'antigravity') {
+    return ['antigravity', 'antigravity-ide', 'antigravity-cli'].some(k => (runningMap[k] || []).length > 0);
+  }
+  return (runningMap[profileName] || []).length > 0;
+}
+
+function killTargetLabel(profileName) {
+  if (profileName === 'claude-code') return 'Claude Code';
+  if (profileName === 'antigravity') return 'Antigravity';
+  return appPretty(profileName);
+}
+
+function resetKillButtonState(btn, running) {
+  if (!btn) return;
+  if (btn._armTimer) {
+    clearTimeout(btn._armTimer);
+    btn._armTimer = 0;
+  }
+  const profileName = btn.dataset.killProfile;
+  const label = killTargetLabel(profileName);
+  const isBarBtn = btn.closest('#restoreKillBar') !== null;
+  delete btn.dataset.armed;
+  btn.classList.remove('btn-danger', 'is-armed', 'is-busy');
+  if (running) {
+    btn.disabled = false;
+    if (isBarBtn) {
+      btn.classList.remove('is-closed');
+      btn.classList.add('is-running');
+    } else {
+      btn.classList.add('btn-danger-ghost');
+    }
+    setBtnLabel(btn, `Force Kill ${label}`);
+    btn.title = `Force close ${label}`;
+  } else {
+    btn.disabled = true;
+    if (isBarBtn) {
+      btn.classList.remove('is-running');
+      btn.classList.add('is-closed');
+      setBtnLabel(btn, `${label} closed`);
+    } else {
+      setBtnLabel(btn, `${label} closed`);
+    }
+    btn.title = `${label} is not running`;
+  }
+}
+
+function renderRestoreKillBar() {
+  const bar = document.getElementById('restoreKillBar');
+  if (!bar) return;
+  bar.querySelectorAll('.kill-app-btn').forEach(btn => {
+    if (btn.classList.contains('is-busy') || btn.dataset.armed === '1') return;
+    resetKillButtonState(btn, isKillTargetRunning(btn.dataset.killProfile));
+  });
+}
+
+async function handleForceKillClick(btn) {
+  if (!btn || btn.disabled) return;
+  const profileName = btn.dataset.killProfile;
+  const label = killTargetLabel(profileName);
+
+  if (btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    btn.classList.remove('btn-danger-ghost', 'is-running', 'is-closed');
+    btn.classList.add('btn-danger', 'is-armed');
+    setBtnLabel(btn, `Confirm Kill ${label}`);
+    btn.title = `Click again to force close ${label}`;
+    clearTimeout(btn._armTimer);
+    btn._armTimer = setTimeout(() => {
+      resetKillButtonState(btn, isKillTargetRunning(profileName));
+    }, 4000);
+    return;
+  }
+
+  clearTimeout(btn._armTimer);
+  btn._armTimer = 0;
+  delete btn.dataset.armed;
+  btn.disabled = true;
+  btn.classList.remove('is-armed');
+  btn.classList.add('is-busy');
+  setBtnLabel(btn, 'Closing…');
+
+  try {
+    const res = await api('/api/processes/kill', { method: 'POST', body: { profile: profileName } });
+    state.running = res.running || {};
+    const stillRunning = isKillTargetRunning(profileName);
+    resetKillButtonState(btn, stillRunning);
+    renderProcBadge();
+    if (res.killed > 0 && !stillRunning) {
+      notify(`Closed ${label} (${res.killed} ${res.killed === 1 ? 'process' : 'processes'}).`, 'ok');
+    } else if (res.killed > 0) {
+      notify(`Sent stop signal to ${label}, waiting for background worker to exit…`, 'warn');
+    } else {
+      notify(`${label} is already closed.`, 'ok');
+    }
+    const stepPlan = document.getElementById('restoreStepPlan');
+    if (stepPlan && !stepPlan.classList.contains('hidden')) {
+      runPreflightAndPlan();
+    }
+  } catch (err) {
+    resetKillButtonState(btn, isKillTargetRunning(profileName));
+    notify(err.message, 'err');
+  }
+}
+
+document.getElementById('restoreKillBar')?.addEventListener('click', e => {
+  const btn = e.target.closest('.kill-app-btn');
+  if (btn) handleForceKillClick(btn);
+});
 
 document.getElementById('procBadge').addEventListener('click', e => {
   e.stopPropagation();
@@ -1378,6 +1493,9 @@ function showRestoreStep(step) {
     el.classList.toggle('active', idx === activeIdx);
     el.classList.toggle('done', idx >= 0 && idx < activeIdx);
   });
+  if (step === 'restoreStepPlan') {
+    renderRestoreKillBar();
+  }
 }
 
 const expandedArchiveRows = new Set();
@@ -2389,15 +2507,38 @@ async function runPreflightAndPlan() {
     const { preflight } = await api('/api/restore/preflight', { method: 'POST', body: payload });
     preEl.dataset.blocked = preflight.can_proceed ? 'false' : 'true';
     preHeading.textContent = `Pre-flight Checks (${preflight.direction_label})`;
+    const killTargets = [];
+    const seenKill = new Set();
+    for (const rp of (preflight.running_procs || [])) {
+      let killProf = '';
+      if (rp.profile === 'claude-code') killProf = 'claude-code';
+      else if (rp.profile && rp.profile.startsWith('antigravity')) killProf = 'antigravity';
+      if (killProf && !seenKill.has(killProf)) {
+        seenKill.add(killProf);
+        killTargets.push(killProf);
+      }
+    }
+
     preEl.innerHTML = preflight.checks.map(c => {
       const cls = c.status === 'ok' ? 'tag-ok' : (c.status === 'warn' ? 'tag-warn' : 'tag-err');
+      const actionsHtml = (c.name === 'Running Apps' && c.status === 'block' && killTargets.length)
+        ? `<div class="check-item-actions preflight-kill-actions">${killTargets.map(kp => {
+            const lbl = killTargetLabel(kp);
+            const dotCls = kp === 'claude-code' ? 'app-claude' : 'app-ag';
+            return `<button class="btn btn-sm btn-danger-ghost preflight-kill-btn" type="button" data-kill-profile="${esc(kp)}" title="Force close ${esc(lbl)}"><span class="tool-dot ${dotCls}" aria-hidden="true"></span>${ICO.power}<span class="btn-label">Force Kill ${esc(lbl)}</span></button>`;
+          }).join('')}</div>`
+        : '';
       return `<div class="check-item">
         <div class="check-item-main">
           <span class="tag ${cls}">${esc(c.status.toUpperCase())}</span>
           <div><strong>${esc(c.name)}</strong>: ${esc(c.detail)}${c.hint ? `<div class="muted">${esc(c.hint)}</div>` : ''}</div>
         </div>
+        ${actionsHtml}
       </div>`;
     }).join('');
+    preEl.querySelectorAll('.preflight-kill-btn').forEach(btn => {
+      btn.onclick = () => handleForceKillClick(btn);
+    });
 
     if (!preflight.can_proceed) {
       planEl.innerHTML = '<p class="muted">Resolve the blocked check above (auto-rechecks when running apps close).</p>';
