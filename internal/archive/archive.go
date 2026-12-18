@@ -39,6 +39,7 @@ type Manifest struct {
 	OS          string         `json:"os"`
 	Arch        string         `json:"arch"`
 	Partial     bool           `json:"partial"` // only selected sessions, not whole profiles
+	Note        string         `json:"note,omitempty"` // the user's name for this backup, or "pre-restore"; optional, so the format stays chatvault/1
 	Profiles    []ProfileEntry `json:"profiles"`
 	Sessions    []SessionEntry `json:"sessions,omitempty"`
 	Files       []FileEntry    `json:"files"`

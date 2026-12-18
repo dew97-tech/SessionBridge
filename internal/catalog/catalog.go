@@ -46,7 +46,7 @@ type Session struct {
 	Updated      time.Time
 	Size         int64
 	Format       string // jsonl, db, pb, memory, json
-	NoiseReason  string `json:"NoiseReason,omitempty"` // "", "empty", "sidechain", "temp-workspace", "probe"
+	NoiseReason  string `json:"NoiseReason,omitempty"` // "", "empty", "sidechain", "memory-plugin", "temp-workspace", "probe"
 	Files        []File
 	SummaryRow   sqlitesnap.Row // Antigravity index row, restored with the conversation
 }
@@ -570,6 +570,9 @@ func ClassifyNoise(profile, title, project, projectPath string, msgCount int, is
 	if isSidechain {
 		return "sidechain"
 	}
+	if isMemoryPluginSession(project, projectPath) {
+		return "memory-plugin"
+	}
 	if isTempOrObserverProject(project, projectPath) {
 		return "temp-workspace"
 	}
@@ -588,7 +591,7 @@ func isTempOrObserverProject(project, projectPath string) bool {
 	if proj == "" && projectPath != "" {
 		proj = strings.ToLower(strings.TrimSpace(lastSegment(projectPath)))
 	}
-	if proj == "observer-sessions" || strings.HasPrefix(proj, "scratch-") || proj == "tmp" || proj == "temp" {
+	if strings.HasPrefix(proj, "scratch-") || proj == "tmp" || proj == "temp" {
 		return true
 	}
 	norm := strings.ToLower(strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(projectPath), `\`, "/"), "/"))
@@ -597,6 +600,16 @@ func isTempOrObserverProject(project, projectPath string) bool {
 		return true
 	}
 	return false
+}
+
+// isMemoryPluginSession matches the background sessions the claude-mem plugin runs on its own,
+// e.g. ~/.claude-mem/observer-sessions/-31: the last folder alone ("-31") says nothing.
+func isMemoryPluginSession(project, projectPath string) bool {
+	if strings.EqualFold(strings.TrimSpace(project), "observer-sessions") {
+		return true
+	}
+	norm := "/" + strings.Trim(strings.ToLower(strings.ReplaceAll(strings.TrimSpace(projectPath), `\`, "/")), "/") + "/"
+	return strings.Contains(norm, "/observer-sessions/") || strings.Contains(norm, "/.claude-mem/")
 }
 
 func isProbePrompt(title string, msgCount int) bool {

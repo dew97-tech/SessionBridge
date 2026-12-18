@@ -132,6 +132,16 @@ function fmtDate(s) {
   return new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+// The backup's title: the user's own name if given, else when it was made and what it holds.
+function archiveTitleHTML(mf, fallbackTime) {
+  const date = fmtDate((mf && mf.created_utc) || fallbackTime);
+  const n = (mf && mf.sessions && mf.sessions.length) || 0;
+  const what = !mf ? '' : (mf.partial ? `${n} ${n === 1 ? 'chat' : 'chats'}` : 'Full profiles');
+  const note = mf && mf.note === 'pre-restore' ? 'Safety backup before restore' : (mf && mf.note) || '';
+  if (note) return `${esc(note)} <span class="archive-title-sub">· ${esc(date)}</span>`;
+  return esc(date) + (what ? ` <span class="archive-title-sub">· ${esc(what)}</span>` : '');
+}
+
 function appPretty(p) {
   return ({
     'claude-desktop': 'Claude Desktop',
@@ -321,7 +331,13 @@ async function bootstrap() {
   renderRemoteForm();
   renderSettings();
   const buildEl = document.getElementById('buildLabel');
-  if (buildEl) buildEl.textContent = data.build || '';
+  if (buildEl) {
+    // Only the version shows (v0.1.0-phase1 -> v0.1.0); commit and date stay in the tooltip and the copied text.
+    buildEl.textContent = (data.build || '').split(' · ')[0].replace(/-.*/, '');
+    buildEl.dataset.full = data.build || '';
+    buildEl.title = `${data.build || ''} (click to copy)`;
+  }
+  document.getElementById('rebuildBtn').classList.toggle('hidden', !data.can_rebuild);
   const startView = new URLSearchParams(location.search).get('view');
   if (startView && document.getElementById('view-' + startView)) switchView(startView);
   if (Array.isArray(data.sessions)) {
@@ -667,7 +683,7 @@ document.addEventListener('keydown', e => {
   }
 });
 
-function runJobModal(title, endpoint, payload, onSuccess) {
+function runJobModal(title, endpoint, payload, onSuccess, onError) {
   showModal(title, `
     <div id="jobStage" class="muted">Starting…</div>
     <div class="progress-track"><div id="jobBar" class="progress-fill is-active"></div></div>
@@ -697,6 +713,10 @@ function runJobModal(title, endpoint, payload, onSuccess) {
       if (snap.done) {
         es.close();
         if (barEl) barEl.classList.remove('is-active');
+        if (snap.error && onError) {
+          onError(snap.error);
+          return;
+        }
         if (snap.error) {
           showModal('Operation Failed', `
             <div class="danger-banner">${ICO.danger}<div>${esc(snap.error.summary)}</div></div>
@@ -716,6 +736,10 @@ function runJobModal(title, endpoint, payload, onSuccess) {
       `, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }]);
     };
   }).catch(err => {
+    if (onError) {
+      onError({ summary: err.message, detail: err.message });
+      return;
+    }
     showModal('Error', `<div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>`, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }]);
   });
 }
@@ -911,43 +935,28 @@ function promptDeleteStep2(input) {
   });
 }
 
-async function executeDeleteSessions(sessions) {
-  const btn = document.getElementById('confirmDeleteFinalBtn');
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = 'Deleting…';
-  }
-  try {
-    let msg = '';
-    let warnings = [];
-    if (sessions.length === 1) {
-      const target = sessions[0];
-      const res = await api('/api/sessions/delete', {
-        method: 'POST',
-        body: { key: target.Key, confirm_step: 2, confirm_text: 'DELETE' },
-      });
-      state.backupSelected.delete(target.Key);
-      msg = `Deleted "${res.title}" (${res.files_removed} file(s)${res.db_rows_removed ? ', ' + res.db_rows_removed + ' index row(s)' : ''}).`;
-      warnings = res.warnings || [];
-    } else {
-      const keys = sessions.map(s => s.Key);
-      const res = await api('/api/sessions/delete-batch', {
-        method: 'POST',
-        body: { keys, confirm_step: 2, confirm_text: 'DELETE' },
-      });
-      for (const k of keys) state.backupSelected.delete(k);
-      const deletedCount = (res.deleted && res.deleted.length) || keys.length;
-      msg = `Deleted ${deletedCount} session(s) (${res.files_removed} file(s)${res.db_rows_removed ? ', ' + res.db_rows_removed + ' index row(s)' : ''}).`;
-      warnings = res.warnings || [];
-    }
-    closeModal();
-    await loadBackupSessions();
-    notify(msg, 'ok');
-    if (warnings.length) {
-      notify('Warnings: ' + warnings.join('; '), 'err');
-    }
-  } catch (err) {
-    const msgLower = (err.message || '').toLowerCase();
+// Hold the finished bar briefly so a fast delete still reads as done, not as a flicker.
+const DELETE_DONE_HOLD_MS = 600;
+
+function executeDeleteSessions(sessions) {
+  const keys = sessions.map(s => s.Key);
+  const title = sessions.length === 1 ? 'Deleting session' : `Deleting ${sessions.length} sessions`;
+  runJobModal(title, '/api/sessions/delete-batch', { keys, confirm_step: 2, confirm_text: 'DELETE' }, res => {
+    for (const k of keys) state.backupSelected.delete(k);
+    const deleted = (res && res.deleted) || [];
+    const counts = `${res.files_removed} file(s)${res.db_rows_removed ? ', ' + res.db_rows_removed + ' index row(s)' : ''}`;
+    const msg = deleted.length === 1
+      ? `Deleted "${deleted[0].title}" (${counts}).`
+      : `Deleted ${deleted.length || keys.length} session(s) (${counts}).`;
+    const warnings = (res && res.warnings) || [];
+    setTimeout(async () => {
+      closeModal();
+      await loadBackupSessions();
+      notify(msg, 'ok');
+      if (warnings.length) notify('Warnings: ' + warnings.join('; '), 'err');
+    }, DELETE_DONE_HOLD_MS);
+  }, error => {
+    const msgLower = `${error.summary || ''} ${error.detail || ''}`.toLowerCase();
     const blockers = [];
     if (msgLower.includes('claude-code')) blockers.push('claude-code');
     if (msgLower.includes('antigravity')) blockers.push('antigravity');
@@ -968,9 +977,9 @@ async function executeDeleteSessions(sessions) {
     }));
     buttons.push({ label: 'Close', cls: 'btn-primary', onClick: closeModal });
     showModal('Could Not Delete Session', `
-      <div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>
+      <div class="danger-banner">${ICO.danger}<div>${esc(error.detail || error.summary)}</div></div>
     `, buttons, { danger: true });
-  }
+  });
 }
 
 // ---- BACKUP VIEW
@@ -1176,6 +1185,7 @@ function noiseLabel(reason) {
   return ({
     'empty': 'Empty',
     'sidechain': 'Subagent',
+    'memory-plugin': 'Memory plugin',
     'temp-workspace': 'Temp folder',
     'probe': 'Probe',
   })[reason] || '';
@@ -1186,8 +1196,12 @@ function classifyArchiveSessionNoise(s) {
   if (s.noise_reason) return s.noise_reason;
   const proj = String(s.project || pathBaseName(s.project_path) || '').trim().toLowerCase();
   const normPath = String(s.project_path || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  // Same rule as catalog.isMemoryPluginSession: claude-mem's own background sessions.
+  const slashed = '/' + normPath.replace(/^\/+|\/+$/g, '') + '/';
+  if (proj === 'observer-sessions' || slashed.includes('/observer-sessions/') || slashed.includes('/.claude-mem/')) {
+    return 'memory-plugin';
+  }
   if (
-    proj === 'observer-sessions' ||
     proj.startsWith('scratch-') ||
     proj === 'tmp' ||
     proj === 'temp' ||
@@ -1418,6 +1432,7 @@ function syncBackupSelectionUI() {
   const delSlot = document.getElementById('deleteSelectedSlot');
   const delBtn = document.getElementById('deleteSelectedBtn');
   const runBtn = document.getElementById('runBackupBtn');
+  renderDestSummary();
   const selAllBtn = document.getElementById('backupSelectAllBtn');
   const remDir = (state.config && state.config.remote && state.config.remote.enabled && state.config.remote.remote_dir) || '';
 
@@ -1467,6 +1482,29 @@ function syncBackupSelectionUI() {
   setBtnLabel(selAllBtn, allVisibleSel ? 'Deselect All' : 'Select All');
 }
 
+// One line in the list footer says where the backup goes and what happens after, so the
+// settings below the list never have to be scrolled to just to check them.
+function renderDestSummary() {
+  const el = document.getElementById('backupDestSummary');
+  if (!el) return;
+  const dest = document.getElementById('backupDestInput').value.trim() || '~/sessionbridge-backups';
+  const name = document.getElementById('backupNameInput').value.trim();
+  const parts = [];
+  if (document.getElementById('backupWholeProfiles').checked) parts.push('whole app profiles');
+  if (document.getElementById('backupOptional').checked) parts.push('with caches');
+  if (document.getElementById('backupAutoVerify').checked) parts.push('checks after saving');
+  if (document.getElementById('backupUploadVPC').checked) parts.push('uploads to your server');
+  el.innerHTML = `Saves to <code>${esc(dest)}</code>${name ? ` as “${esc(name)}”` : ''}${parts.length ? ' · ' + esc(parts.join(' · ')) : ''}`;
+  el.title = dest;
+}
+
+document.querySelector('#view-backup .dest-panel').addEventListener('input', renderDestSummary);
+document.querySelector('#view-backup .dest-panel').addEventListener('change', renderDestSummary);
+document.getElementById('backupDestChangeBtn').addEventListener('click', () => {
+  document.getElementById('backupDestHeading').scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+  document.getElementById('backupDestInput').focus({ preventScroll: true });
+});
+
 document.getElementById('backupWholeProfiles').onchange = renderBackupTree;
 document.getElementById('backupSkipNoise').onchange = () => {
   const skip = document.getElementById('backupSkipNoise').checked;
@@ -1485,7 +1523,7 @@ document.getElementById('backupUploadVPC').onchange = syncBackupSelectionUI;
 document.getElementById('backupSearch').addEventListener('input', rafDebounce(renderBackupTree));
 document.getElementById('backupSort').onchange = renderBackupTree;
 document.getElementById('backupRescanBtn').onclick = loadBackupSessions;
-document.getElementById('browseBackupDestBtn').onclick = () => pickFolder(document.getElementById('backupDestInput').value, p => { document.getElementById('backupDestInput').value = p; });
+document.getElementById('browseBackupDestBtn').onclick = () => pickFolder(document.getElementById('backupDestInput').value, p => { document.getElementById('backupDestInput').value = p; renderDestSummary(); });
 
 document.getElementById('backupSelectAllBtn').onclick = () => {
   const skipNoise = document.getElementById('backupSkipNoise').checked;
@@ -1526,8 +1564,12 @@ document.getElementById('runBackupBtn').onclick = () => {
     optional: document.getElementById('backupOptional').checked,
     verify: document.getElementById('backupAutoVerify').checked,
     upload: document.getElementById('backupUploadVPC').checked,
+    label: document.getElementById('backupNameInput').value.trim(),
   };
-  runJobModal('Creating Backup Archive', '/api/backup', payload, showBackupResult);
+  runJobModal('Creating Backup Archive', '/api/backup', payload, sum => {
+    document.getElementById('backupNameInput').value = '';
+    showBackupResult(sum);
+  });
 };
 
 function showBackupResult(sum) {
@@ -2107,7 +2149,7 @@ async function loadArchives(explicitRefresh = false) {
             <button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button>
             <div class="archive-col-main">
               <div class="archive-main-top">
-                <span class="archive-date num">${fmtDate(mf.created_utc)}</span>
+                <span class="archive-date num">${archiveTitleHTML(mf)}</span>
                 <span class="archive-meta-flags">${[
                   a.verified ? '<span class="inline-status-ok">Verified</span>' : '',
                   a.on_vps ? '<span class="inline-status-accent">On server</span>' : '',
@@ -2191,7 +2233,7 @@ async function loadArchives(explicitRefresh = false) {
           <button class="btn-expand-row" type="button" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="Show conversations in ${esc(a.name)}">${ICO.chev}</button>
           <div class="archive-col-main">
             <div class="archive-main-top">
-              <span class="archive-date num">${fmtDate(mf ? mf.created_utc : a.mod_time)}</span>
+              <span class="archive-date num">${archiveTitleHTML(mf, a.mod_time)}</span>
               <span class="archive-meta-flags">${[
                 a.encrypted ? '<span class="inline-status-accent">Encrypted</span>' : '',
                 noiseCount > 0 ? `<span class="inline-status-warn">${noiseCount} noise</span>` : '',
@@ -3038,8 +3080,11 @@ async function loadRemoteList() {
       const noiseCount = sessions.filter(s => !!classifyArchiveSessionNoise(s)).length;
       return `<div class="remote-arch-row">
         <div class="remote-arch-name">
+          <div class="archive-main-top">
+            <span class="archive-date num">${archiveTitleHTML(mf, r.mod_time)}</span>
+            ${noiseCount > 0 ? `<span class="inline-status-warn">${noiseCount} noise</span>` : ''}
+          </div>
           <code class="archive-filename" title="${esc(r.name)}">${esc(r.name)}</code>
-          ${noiseCount > 0 ? `<span class="inline-status-warn">${noiseCount} noise</span>` : ''}
         </div>
         <div class="remote-arch-chats num" data-label="Chats">${hasSessions ? sessions.length : '—'}</div>
         <div class="remote-arch-size num" data-label="Size">${fmtSize(r.size)}</div>
@@ -3353,88 +3398,52 @@ async function loadSyncStatus(showToastOnDone = false) {
     await loadSyncStatusBar(showToastOnDone);
   } finally {
     renderHome();
+    renderNavServerDot();
   }
 }
 
-async function loadSyncStatusBar(showToastOnDone = false) {
-  const bar = document.getElementById('syncStatusBar');
-  const pill = document.getElementById('syncLivePill');
-  const pillTxt = document.getElementById('syncLiveText');
-  const folderEl = document.getElementById('syncFolderPath');
-  const detEl = document.getElementById('syncStatusDetail');
-  const syncBtn = document.getElementById('syncNowBtn');
-  if (!bar) return;
+// Server state for the sidebar dot: null when no server is set up.
+let navServer = null;
 
+function renderNavServerDot() {
+  const dot = document.getElementById('navServerDot');
+  const label = document.getElementById('navServerState');
+  if (!dot || !label) return;
+  dot.classList.toggle('hidden', !navServer);
+  if (navServer) dot.dataset.state = navServer.kind;
+  label.textContent = navServer ? `(${navServer.text})` : '';
+}
+
+// Fetches server status for Home, the sidebar dot and the "on your server" tags on sessions.
+async function loadSyncStatusBar(showToastOnDone = false) {
   const rem = state.config && state.config.remote;
   if (!rem || !rem.host || !rem.enabled) {
-    bar.classList.add('hidden');
     latestSyncStatus = null;
+    navServer = null;
     refreshSessionVPSTags();
     syncBackupSelectionUI();
     return;
   }
-  bar.classList.remove('hidden');
-  pill.className = 'status-chip status-warn';
-  pillTxt.textContent = 'Checking…';
-  folderEl.textContent = `${rem.host} · ${rem.remote_dir || '/backups/sessionbridge'}`;
-  detEl.textContent = 'Verifying live folder & archive index…';
-
+  navServer = { kind: 'warn', text: 'Checking…' };
+  renderNavServerDot();
   try {
     const st = await api('/api/sync/status');
     latestSyncStatus = st;
     if (!st.configured) {
-      bar.classList.add('hidden');
-      refreshSessionVPSTags();
-      return;
-    }
-
-    const rdir = st.remote_dir || rem.remote_dir || '/backups/sessionbridge';
-    folderEl.textContent = st.folder_live
-      ? `${st.remote_host} · ${rdir} (${st.latency_ms} ms)`
-      : `${st.remote_host} · ${rdir}`;
-
-    if (!st.folder_live) {
-      pill.className = 'status-chip status-err';
-      pillTxt.textContent = 'Server offline';
-      detEl.textContent = st.error || 'Could not reach your server.';
+      navServer = null;
+    } else if (!st.folder_live) {
+      navServer = { kind: 'err', text: 'Server offline' };
     } else if (!st.folder_writable) {
-      pill.className = 'status-chip status-warn';
-      pillTxt.textContent = 'Read-Only';
-      detEl.textContent = 'Connected to folder, but write check failed.';
+      navServer = { kind: 'warn', text: 'Read-only' };
     } else {
-      pill.className = 'status-chip status-ok';
-      pillTxt.textContent = 'Server online';
-
-      const backed = st.backed_up_count || 0;
-      const total = st.total_local || 0;
-      const pullN = (st.remote_newer || []).length;
-      const parts = [];
-      if (st.remote_archives > 0 && st.latest_backup_at) {
-        parts.push(`Last backup: ${fmtDate(st.latest_backup_at)}`);
-        parts.push(`${backed} of ${total} local sessions on your server`);
-      } else {
-        parts.push('No backups in this folder yet');
-        parts.push(`0 of ${total} local sessions on your server`);
-      }
-      if (pullN > 0) parts.push(`${pullN} update(s) ready from another device`);
-      detEl.textContent = parts.join(' · ');
-
-      if (pullN > 0) {
-        syncBtn.className = 'btn btn-sm btn-primary';
-        syncBtn.textContent = `Pull ${pullN} Update(s)`;
-      } else {
-        syncBtn.className = 'btn btn-sm btn-secondary';
-        syncBtn.textContent = 'Sync…';
-      }
+      navServer = { kind: 'ok', text: 'Server online' };
     }
     refreshSessionVPSTags();
     syncBackupSelectionUI();
     if (showToastOnDone) notify('Server status updated.', 'ok');
   } catch (err) {
     latestSyncStatus = null;
-    pill.className = 'status-chip status-err';
-    pillTxt.textContent = 'Server offline';
-    detEl.textContent = err.message;
+    navServer = { kind: 'err', text: 'Server offline' };
     refreshSessionVPSTags();
   }
 }
@@ -3475,147 +3484,6 @@ document.getElementById('renameRemoteDirBtn').onclick = () => {
     inp.focus();
     inp.select();
   }
-};
-
-document.getElementById('checkSyncBtn').onclick = () => loadSyncStatus(true);
-
-document.getElementById('syncNowBtn').onclick = async () => {
-  if (!latestSyncStatus) await loadSyncStatus();
-  const st = latestSyncStatus;
-  if (!st || !st.configured) {
-    notify('Set up your server first, on the Your server page.', 'err');
-    return;
-  }
-  const pullList = st.remote_newer || [];
-  const pushList = st.local_newer || [];
-  const selectedList = getSelectedBackupSessions();
-  const hasSelected = selectedList.length > 0;
-  const selectedBytes = selectedList.reduce((acc, s) => acc + (s.Size || 0), 0);
-
-  const runningWarn = (st.running_apps && st.running_apps.length && pullList.length)
-    ? `<div class="warn-banner">${ICO.warn}<div><strong>Running apps are skipped when downloading:</strong> ${esc(st.running_apps.map(appPretty).join(', '))}. Close them to include their sessions. Everything else still syncs, and uploading stays safe while open.</div></div>`
-    : '';
-
-  const pullPreview = pullList.length
-    ? `<ul class="sync-preview-list">${pullList.slice(0, 5).map(d => {
-        const badge = d.needs_map ? 'Pick folder' : (d.reason === 'newer_on_vps' ? 'Updated on server' : 'New on server');
-        return `<li><span><strong>${esc(d.title)}</strong> <span class="muted">(${esc(appPretty(d.profile))})</span></span><span class="muted">${esc(badge)}</span></li>`;
-      }).join('')}${pullList.length > 5 ? `<li class="muted">+${pullList.length - 5} more on your server</li>` : ''}</ul>`
-    : '';
-
-  const renderPushPreview = (items, isSelectedList) => {
-    if (!items.length) return '';
-    return items.slice(0, 5).map(s => {
-      const title = isSelectedList ? s.Title : s.title;
-      const profile = isSelectedList ? s.Profile : s.profile;
-      const right = isSelectedList ? fmtSize(s.Size || 0) : (s.reason === 'newer_locally' ? 'Newer here' : 'Not on server yet');
-      return `<li><span><strong>${esc(title)}</strong> <span class="muted">(${esc(appPretty(profile))})</span></span><span class="muted">${esc(right)}</span></li>`;
-    }).join('') + (items.length > 5 ? `<li class="muted">+${items.length - 5} more</li>` : '');
-  };
-
-  const canPull = pullList.length > 0;
-  const canPush = hasSelected || pushList.length > 0;
-
-  const scopeHTML = hasSelected
-    ? `<div class="sync-scope-group">
-        <label class="check-inline"><input type="radio" name="syncPushScope" value="selected" checked> Upload the <strong>${selectedList.length} selected</strong> conversation(s) (${fmtSize(selectedBytes)})</label>
-        ${pushList.length ? `<label class="check-inline"><input type="radio" name="syncPushScope" value="all"> Upload all <strong>${pushList.length} unsynced</strong> local conversation(s)</label>` : ''}
-      </div>`
-    : '';
-
-  showModal('Sync with your server', `
-    ${runningWarn}
-    <div class="sync-card">
-      <div class="sync-card-head">
-        <label class="check-inline">
-          <input type="checkbox" id="syncPullChk" ${canPull ? 'checked' : 'disabled'}>
-          <span><strong>From your server to this computer</strong></span>
-        </label>
-        <span class="inline-status ${canPull ? 'inline-status-accent' : 'muted'}">${canPull ? `${pullList.length} update${pullList.length === 1 ? '' : 's'}` : 'Up to date'}</span>
-      </div>
-      <p class="sync-card-sub">${canPull ? 'Download new or updated conversations stored on your server.' : 'No newer conversations waiting on your server.'}</p>
-      ${pullPreview}
-    </div>
-    <div class="sync-card">
-      <div class="sync-card-head">
-        <label class="check-inline">
-          <input type="checkbox" id="syncPushChk" ${canPush ? 'checked' : 'disabled'}>
-          <span><strong>From this computer to your server</strong></span>
-        </label>
-        <span class="inline-status ${canPush ? 'inline-status-ok' : 'muted'}">${hasSelected ? `${selectedList.length} selected` : (pushList.length ? `${pushList.length} not on your server` : 'Backed up')}</span>
-      </div>
-      <p class="sync-card-sub">${canPush ? 'Save a checked backup here and upload it to your server.' : 'Every conversation on this computer is already on your server.'}</p>
-      ${scopeHTML}
-      ${canPush ? `<ul id="syncPushPreviewList" class="sync-preview-list">${renderPushPreview(hasSelected ? selectedList : pushList, hasSelected)}</ul>` : ''}
-    </div>
-  `, [
-    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
-    { label: 'Upload', id: 'confirmSyncRunBtn', cls: 'btn-primary', onClick: () => {
-      const pull = document.getElementById('syncPullChk').checked;
-      const push = document.getElementById('syncPushChk').checked;
-      if (!pull && !push) return;
-      const scopeEl = document.querySelector('input[name="syncPushScope"]:checked');
-      const useSelected = push && hasSelected && (!scopeEl || scopeEl.value === 'selected');
-      const payload = { pull, push };
-      if (useSelected) {
-        payload.sessions = selectedList.map(s => s.Key);
-      }
-      runJobModal('Syncing with your server', '/api/sync/run', payload, async res => {
-        await loadBackupSessions();
-        await loadSyncStatus();
-        const pmNote = res.pathmap ? `${res.pathmap.added_local} pulled / ${res.pathmap.added_remote} shared` : '';
-        const warnHtml = (res.warnings && res.warnings.length)
-          ? `<div class="warn-banner">${ICO.warn}<div>${res.warnings.map(esc).join('<br>')}</div></div>`
-          : '';
-        showModal('Sync Complete', `
-          ${warnHtml}
-          <div class="summary-strip">
-            <div class="stat-pair"><strong>${res.pulled_sessions}</strong><span class="muted">downloaded</span></div>
-            <div class="stat-pair"><strong>${res.pulled_added + res.pulled_updated}</strong><span class="muted">files updated</span></div>
-            <div class="stat-pair"><strong>${res.pushed ? res.pushed_sessions : 0}</strong><span class="muted">uploaded</span></div>
-          </div>
-          ${res.pushed_archive ? `<p><strong>Saved to your server:</strong> <code>${esc(res.pushed_archive)}</code></p>` : ''}
-          ${pmNote && (res.pathmap.added_local || res.pathmap.added_remote) ? `<p class="muted">Folder mappings synced (${esc(pmNote)})</p>` : ''}
-          <p class="muted num">Completed in ${(res.elapsed_ms / 1000).toFixed(1)}s</p>
-        `, [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
-      });
-    } },
-  ]);
-
-  const updateSyncModalState = () => {
-    const pull = document.getElementById('syncPullChk').checked;
-    const push = document.getElementById('syncPushChk').checked;
-    const scopeEl = document.querySelector('input[name="syncPushScope"]:checked');
-    const useSelected = hasSelected && (!scopeEl || scopeEl.value === 'selected');
-    const listEl = document.getElementById('syncPushPreviewList');
-    if (listEl) {
-      listEl.innerHTML = renderPushPreview(useSelected ? selectedList : pushList, useSelected);
-    }
-    const btn = document.getElementById('confirmSyncRunBtn');
-    if (!btn) return;
-    if (!pull && !push) {
-      btn.disabled = true;
-      btn.textContent = 'Select an Action';
-    } else if (pull && push) {
-      btn.disabled = false;
-      btn.textContent = 'Sync Both Ways';
-    } else if (push) {
-      btn.disabled = false;
-      btn.textContent = useSelected
-        ? `Upload ${selectedList.length} Selected`
-        : `Upload ${pushList.length} to your server`;
-    } else {
-      btn.disabled = false;
-      btn.textContent = `Download ${pullList.length} from your server`;
-    }
-  };
-
-  document.getElementById('syncPullChk').onchange = updateSyncModalState;
-  document.getElementById('syncPushChk').onchange = updateSyncModalState;
-  document.querySelectorAll('input[name="syncPushScope"]').forEach(r => {
-    r.onchange = updateSyncModalState;
-  });
-  updateSyncModalState();
 };
 
 document.getElementById('syncPathMapBtn').onclick = async () => {
@@ -3967,14 +3835,19 @@ async function relaunchApp() {
 
 document.getElementById('relaunchBtn').addEventListener('click', relaunchApp);
 
+// Developer shortcut: build the local clone as it is, install it, restart. A failed build leaves this copy running.
+document.getElementById('rebuildBtn').addEventListener('click', () => {
+  runJobModal('Rebuilding SessionBridge', '/api/dev/rebuild', {}, () => relaunchApp());
+});
+
 document.getElementById('buildLabel').addEventListener('click', async e => {
-  try { await navigator.clipboard.writeText(e.currentTarget.textContent); notify('Version copied.', 'ok'); } catch {}
+  try { await navigator.clipboard.writeText(e.currentTarget.dataset.full || e.currentTarget.textContent); notify('Version copied.', 'ok'); } catch {}
 });
 
 document.getElementById('checkUpdateBtn').addEventListener('click', async e => {
   const btn = e.currentTarget;
   btn.disabled = true;
-  btn.textContent = 'Checking…';
+  btn.classList.add('is-busy');
   try {
     const { status: st } = await api('/api/update/check', { method: 'POST' });
     const updBtn = document.getElementById('updateBtn');
@@ -3994,7 +3867,7 @@ document.getElementById('checkUpdateBtn').addEventListener('click', async e => {
     notify(err.message, 'err');
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Check for updates';
+    btn.classList.remove('is-busy');
   }
 });
 

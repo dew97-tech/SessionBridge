@@ -137,12 +137,12 @@ SessionBridge uses `pathmap` (`windows` ↔ `linux` prefix pairs, **longest matc
 sessionbridge pathmap sync
 
 # 2. Dry run first (no --yes) to verify exact destination rewrite
-sessionbridge restore ~/sessionbridge-backups/sessionbridge-omarchy-linux-20261129T120034Z.tar.zst \
+sessionbridge restore ~/sessionbridge-backups/2026-11-29_12-00_omarchy-linux_full-profiles.tar.zst \
   --session claude-code:sess1,antigravity:sess2 \
   --to "C:\Users\david\dev\SessionBridge"
 
 # 3. Apply after closing owning apps
-sessionbridge restore ~/sessionbridge-backups/sessionbridge-omarchy-linux-20261129T120034Z.tar.zst \
+sessionbridge restore ~/sessionbridge-backups/2026-11-29_12-00_omarchy-linux_full-profiles.tar.zst \
   --session claude-code:sess1,antigravity:sess2 \
   --to "C:\Users\david\dev\SessionBridge" \
   --yes

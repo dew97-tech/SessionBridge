@@ -41,10 +41,19 @@ func (s *server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
-	id := s.startJob("update", func(prog progress.Func) (any, error) {
+	s.installJob(w, "update", update.Apply)
+}
+
+// handleRebuild builds the local clone as it is and installs it; the page then calls relaunch.
+func (s *server) handleRebuild(w http.ResponseWriter, r *http.Request) {
+	s.installJob(w, "rebuild", update.Rebuild)
+}
+
+func (s *server) installJob(w http.ResponseWriter, kind string, install func(context.Context, progress.Func) (string, error)) {
+	id := s.startJob(kind, func(prog progress.Func) (any, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		exe, err := update.Apply(ctx, prog)
+		exe, err := install(ctx, prog)
 		if err != nil {
 			return nil, err
 		}

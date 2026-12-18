@@ -257,6 +257,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/update/check", s.auth(s.post(s.handleUpdateCheck)))
 	mux.HandleFunc("/api/update/apply", s.auth(s.post(s.handleUpdateApply)))
 	mux.HandleFunc("/api/ui/relaunch", s.auth(s.post(s.handleRelaunch)))
+	mux.HandleFunc("/api/dev/rebuild", s.auth(s.post(s.handleRebuild)))
 	mux.HandleFunc("/api/jobs/", s.auth(s.handleJobs))
 
 	return s.hostGuard(mux)
@@ -435,6 +436,7 @@ func (s *server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"os":            s.svc.OSInfo(),
 		"build":         update.Current().Short(),
+		"can_rebuild":   update.CanRebuild(),
 		"config":        s.svc.Config(),
 		"secrets":       s.svc.SecretFlags(),
 		"state":         s.svc.State(),
@@ -496,12 +498,12 @@ func (s *server) handleDeleteSessionsBatch(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	res, err := s.svc.DeleteSessions(req)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
+	// Runs as a job so the page can show a progress bar, one step per session.
+	id := s.startJob("delete", func(prog progress.Func) (any, error) {
+		req.Progress = prog
+		return s.svc.DeleteSessions(req)
+	})
+	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": id})
 }
 
 func (s *server) handleProcesses(w http.ResponseWriter, r *http.Request) {

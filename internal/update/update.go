@@ -228,12 +228,8 @@ func Apply(ctx context.Context, prog progress.Func) (string, error) {
 			}
 		}
 		progress.Emit(prog, progress.Event{Stage: "Building", Label: "Building the new version"})
-		build := exec.CommandContext(ctx, "go", "build", "-trimpath",
-			"-ldflags", "-s -w -X sessionbridge/internal/update.SourceDir="+st.Dir,
-			"-o", bin, "./cmd/sessionbridge")
-		build.Dir = st.Dir
-		if out, err := build.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("build failed: %s", strings.TrimSpace(string(out)))
+		if err := goBuild(ctx, st.Dir, bin); err != nil {
+			return "", err
 		}
 	} else {
 		progress.Emit(prog, progress.Event{Stage: "Downloading", Label: "Downloading the new version"})
@@ -243,6 +239,44 @@ func Apply(ctx context.Context, prog progress.Func) (string, error) {
 	}
 	progress.Emit(prog, progress.Event{Stage: "Installing", Label: "Installing"})
 	return Install(bin)
+}
+
+// CanRebuild reports whether Rebuild can work here: a source clone was found and Go is installed.
+func CanRebuild() bool {
+	_, err := exec.LookPath("go")
+	return err == nil && FindSourceDir() != ""
+}
+
+// Rebuild builds the clone's working tree as it is (any branch, uncommitted changes included)
+// and installs it. It is the developer's shortcut; Apply stays the safe path for everyone else.
+func Rebuild(ctx context.Context, prog progress.Func) (string, error) {
+	dir := FindSourceDir()
+	if dir == "" {
+		return "", errors.New("no SessionBridge source folder was found next to this program")
+	}
+	tmp, err := os.MkdirTemp("", "sessionbridge-rebuild-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	bin := filepath.Join(tmp, exeName("sessionbridge"))
+	progress.Emit(prog, progress.Event{Stage: "Building", Label: "Building " + dir})
+	if err := goBuild(ctx, dir, bin); err != nil {
+		return "", err
+	}
+	progress.Emit(prog, progress.Event{Stage: "Installing", Label: "Installing"})
+	return Install(bin)
+}
+
+func goBuild(ctx context.Context, dir, bin string) error {
+	build := exec.CommandContext(ctx, "go", "build", "-trimpath",
+		"-ldflags", "-s -w -X sessionbridge/internal/update.SourceDir="+dir,
+		"-o", bin, "./cmd/sessionbridge")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("build failed: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // InstallPath is the one copy the launcher, auto-sync and updates all use.

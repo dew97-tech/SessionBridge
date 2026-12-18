@@ -35,6 +35,10 @@
       </div>
 
       <div class="topbar-right">
+        <button id="rebuildBtn" class="btn btn-secondary btn-sm hidden" type="button" title="Build this program from your SessionBridge folder as it is now, install it, and restart">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.6 2.4a3.2 3.2 0 00-3.9 4.3L2.3 10.1a1.3 1.3 0 001.8 1.8l3.4-3.4a3.2 3.2 0 004.3-3.9L9.9 6.5 8.4 6l-.5-1.5 1.7-2.1z"/><path d="M13.4 9.6a3.6 3.6 0 01-3.1 3.9M12 13.6l-1.7-.1.3-1.7"/></svg>
+          <span>Rebuild &amp; relaunch</span>
+        </button>
         <button id="updateBtn" class="btn btn-primary btn-sm hidden" type="button">
           <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13.5h10"/></svg>
           <span>Update &amp; relaunch</span>
@@ -73,13 +77,6 @@
             <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.2L8 2.8l5.5 4.4V13a.8.8 0 01-.8.8H9.6V10H6.4v3.8H3.3a.8.8 0 01-.8-.8V7.2z"/></svg>
             <span>Home</span>
           </button>
-          <button class="nav-item" data-view="remote" type="button">
-            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4.5 12.5h7.2a2.8 2.8 0 00.4-5.57A4.2 4.2 0 004 6.2a3.1 3.1 0 00.5 6.3z"/>
-            </svg>
-            <span>Your server</span>
-          </button>
-          <div class="nav-group-label" role="presentation">Advanced</div>
           <button class="nav-item" data-view="backup" type="button">
             <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M8 10.5V2.5M4.8 5.7L8 2.5l3.2 3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/>
@@ -92,6 +89,15 @@
             </svg>
             <span>Restore chats</span>
           </button>
+          <button class="nav-item" data-view="remote" type="button">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.5 12.5h7.2a2.8 2.8 0 00.4-5.57A4.2 4.2 0 004 6.2a3.1 3.1 0 00.5 6.3z"/>
+            </svg>
+            <span>Your server</span>
+            <span id="navServerDot" class="nav-dot hidden" aria-hidden="true"></span>
+            <span id="navServerState" class="sr-only"></span>
+          </button>
+          <div class="nav-divider" role="separator"></div>
           <button class="nav-item" data-view="history" type="button">
             <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M2.5 8a5.5 5.5 0 101.4-3.7M2.5 2.8v2.7h2.7M8 5v3.2l2.1 1.2"/>
@@ -114,11 +120,16 @@
             <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M8 1.8l5 2v4.1c0 3.3-2.1 5.6-5 6.5-2.9-.9-5-3.2-5-6.5V3.8l5-2z"/>
             </svg>
-            <span>Nothing is deleted: replaced files are kept so you can undo.</span>
+            <span>Replaced files are kept, so you can always undo.</span>
           </div>
           <div class="build-line">
-            <button id="buildLabel" class="build-label mono" type="button" title="Copy version">…</button>
-            <button id="checkUpdateBtn" class="link-btn" type="button">Check for updates</button>
+            <span class="build-version">
+              <button id="buildLabel" class="build-label" type="button" title="Copy version">…</button>
+              <span class="beta-tag">Beta</span>
+            </span>
+            <button id="checkUpdateBtn" class="icon-link-btn" type="button" aria-label="Check for updates" title="Check for updates">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
+            </button>
           </div>
         </div>
       </aside>
@@ -159,6 +170,7 @@
 
         <!-- BACKUP & SESSIONS VIEW -->
         <section id="view-backup" class="view">
+          <div class="backup-stage">
           <div class="view-header">
             <h1>Back up chats</h1>
             <div class="view-header-right">
@@ -173,56 +185,6 @@
                 </button>
               </div>
               <div id="backupPresetBar" class="preset-bar"></div>
-            </div>
-          </div>
-
-          <div id="syncStatusBar" class="panel sync-bar hidden" aria-live="polite">
-            <div class="sync-bar-inner">
-              <div class="sync-bar-meta">
-                <div class="sync-bar-stack">
-                  <div class="sync-bar-head">
-                    <span id="syncLivePill" class="status-chip status-warn">
-                      <span class="status-dot" aria-hidden="true"></span>
-                      <span id="syncLiveText">Connecting…</span>
-                    </span>
-                    <code id="syncFolderPath" class="sync-folder-chip trunc-path">—</code>
-                    <button id="renameRemoteDirBtn" class="btn btn-sm btn-ghost" type="button" title="Rename the backup folder on your server">Rename</button>
-                  </div>
-                  <span id="syncStatusDetail" class="sync-bar-detail muted num">Checking your server folder…</span>
-                </div>
-              </div>
-              <div class="sync-bar-actions">
-                <button id="checkSyncBtn" class="btn btn-sm btn-ghost" type="button">
-                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
-                  <span>Check</span>
-                </button>
-                <button id="syncNowBtn" class="btn btn-sm btn-secondary" type="button">
-                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/></svg>
-                  <span>Sync…</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <h2 class="section-heading">Destination &amp; Options</h2>
-          <div class="panel dest-panel">
-            <div class="dest-row">
-              <label class="field-label" for="backupDestInput">Archive folder</label>
-              <div class="input-group grow">
-                <input id="backupDestInput" type="text" placeholder="~/sessionbridge-backups">
-                <select id="recentDestsSelect" aria-label="Recent backup destinations"></select>
-                <button id="browseBackupDestBtn" class="btn btn-secondary" type="button">
-                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 011.2-1.2h3.2l1.4 1.5h5.4a1.2 1.2 0 011.2 1.2v6.1a1.2 1.2 0 01-1.2 1.2H3a1.2 1.2 0 01-1.2-1.2V4.2z"/></svg>
-                  <span>Browse</span>
-                </button>
-              </div>
-            </div>
-            <div class="options-row">
-              <label class="check-inline"><input type="checkbox" id="backupWholeProfiles"> Whole app profiles (same OS)</label>
-              <label class="check-inline"><input type="checkbox" id="backupAutoVerify" checked> Check the backup after saving</label>
-              <label class="check-inline"><input type="checkbox" id="backupSkipNoise" checked> Skip empty &amp; noise sessions</label>
-              <label class="check-inline"><input type="checkbox" id="backupOptional"> Include caches</label>
-              <label class="check-inline"><input type="checkbox" id="backupUploadVPC"> Upload to your server</label>
             </div>
           </div>
 
@@ -251,10 +213,18 @@
             </div>
           </div>
 
-          <div id="backupTreeWrap" class="panel list-surface"></div>
+          <div class="panel list-shell">
+            <div id="backupTreeWrap" class="list-surface"></div>
 
-          <div class="action-bar selection-dock">
-            <div id="backupSummaryMeter" class="meter-text" aria-live="polite">0 sessions selected</div>
+            <div class="action-bar list-foot">
+            <div class="foot-info">
+              <div id="backupSummaryMeter" class="meter-text" aria-live="polite">0 sessions selected</div>
+              <div class="dest-summary">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 011.2-1.2h3.2l1.4 1.5h5.4a1.2 1.2 0 011.2 1.2v6.1a1.2 1.2 0 01-1.2 1.2H3a1.2 1.2 0 01-1.2-1.2V4.2z"/></svg>
+                <span id="backupDestSummary" class="dest-summary-text"></span>
+                <button id="backupDestChangeBtn" class="link-btn" type="button">Change</button>
+              </div>
+            </div>
             <div class="action-btns">
               <div id="deleteSelectedSlot" class="del-btn-slot">
                 <div class="del-btn-inner">
@@ -271,7 +241,70 @@
                 <span class="btn-label">Create Backup Archive</span>
               </button>
             </div>
+            </div>
           </div>
+          </div>
+
+          <h2 id="backupDestHeading" class="section-heading">Destination &amp; Options</h2>
+          <div class="panel dest-panel">
+            <div class="dest-row">
+              <label class="field-label field-label-ico" for="backupDestInput">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.8" width="12" height="3.4" rx="1"/><path d="M3 6.2v6a1 1 0 001 1h8a1 1 0 001-1v-6M6.5 8.8h3"/></svg>
+                Archive folder
+              </label>
+              <div class="input-group grow">
+                <input id="backupDestInput" type="text" placeholder="~/sessionbridge-backups">
+                <select id="recentDestsSelect" aria-label="Recent backup destinations"></select>
+                <button id="browseBackupDestBtn" class="btn btn-secondary" type="button">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 011.2-1.2h3.2l1.4 1.5h5.4a1.2 1.2 0 011.2 1.2v6.1a1.2 1.2 0 01-1.2 1.2H3a1.2 1.2 0 01-1.2-1.2V4.2z"/></svg>
+                  <span>Browse</span>
+                </button>
+              </div>
+            </div>
+            <div class="dest-row">
+              <label class="field-label field-label-ico" for="backupNameInput">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.6 2.2H13a.8.8 0 01.8.8v4.4L7.6 13.6a1 1 0 01-1.4 0L2.4 9.8a1 1 0 010-1.4L8.6 2.2z"/><circle cx="10.9" cy="5.1" r="1"/></svg>
+                Name
+              </label>
+              <input id="backupNameInput" class="grow" type="text" maxlength="60" autocomplete="off" placeholder="Optional, e.g. before reinstall" aria-describedby="backupNameHint">
+              <span id="backupNameHint" class="dest-hint muted">Added to the file name and shown in Restore</span>
+            </div>
+            <div class="opt-groups">
+              <fieldset class="opt-group">
+                <legend class="opt-group-title">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l5.8 3L8 8.2 2.2 5.2 8 2.2z"/><path d="M2.2 8.2L8 11.2l5.8-3M2.2 11L8 14l5.8-3"/></svg>
+                  What to include
+                </legend>
+                <label class="opt-row">
+                  <span class="opt-text"><span class="opt-name">Skip empty &amp; noise sessions</span><span class="opt-hint">Hidden from the list and left out of the backup</span></span>
+                  <input type="checkbox" class="switch" role="switch" id="backupSkipNoise" checked>
+                </label>
+                <label class="opt-row">
+                  <span class="opt-text"><span class="opt-name">Include caches</span><span class="opt-hint">Adds cache files, so the archive is larger</span></span>
+                  <input type="checkbox" class="switch" role="switch" id="backupOptional">
+                </label>
+                <label class="opt-row">
+                  <span class="opt-text"><span class="opt-name">Whole app profiles</span><span class="opt-hint">Every file of each app. Restores on the same OS only</span></span>
+                  <input type="checkbox" class="switch" role="switch" id="backupWholeProfiles">
+                </label>
+              </fieldset>
+              <fieldset class="opt-group">
+                <legend class="opt-group-title">
+                  <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M5.4 8.2l1.8 1.8 3.4-3.6"/></svg>
+                  After saving
+                </legend>
+                <label class="opt-row">
+                  <span class="opt-text"><span class="opt-name">Check the backup</span><span class="opt-hint">Opens the finished archive and verifies it</span></span>
+                  <input type="checkbox" class="switch" role="switch" id="backupAutoVerify" checked>
+                </label>
+                <label class="opt-row">
+                  <span class="opt-text"><span class="opt-name">Upload to your server</span><span class="opt-hint">Also sends the archive to your SFTP folder</span></span>
+                  <input type="checkbox" class="switch" role="switch" id="backupUploadVPC">
+                </label>
+              </fieldset>
+            </div>
+          </div>
+
         </section>
 
         <!-- RESTORE VIEW -->
@@ -457,7 +490,10 @@
               </div>
               <label class="field-group">
                 <span class="field-label-text">Remote Shared Folder</span>
-                <input type="text" id="remDir" class="mono-input" autocomplete="off" spellcheck="false" placeholder="/backups/sessionbridge">
+                <span class="input-group">
+                  <input type="text" id="remDir" class="mono-input grow" autocomplete="off" spellcheck="false" placeholder="/backups/sessionbridge">
+                  <button id="renameRemoteDirBtn" class="btn btn-secondary" type="button" title="Move the backup folder on your server to a new path">Move folder…</button>
+                </span>
               </label>
             </div>
 

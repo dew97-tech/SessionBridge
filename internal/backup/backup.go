@@ -188,10 +188,8 @@ func Run(o Options) (string, *archive.Manifest, error) {
 	if !m.Partial {
 		indexSessions(o, procs, m)
 	}
-	name := fmt.Sprintf("sessionbridge-%s-%s-%s", sanitize(host), runtime.GOOS, now.Format("20060102T150405Z"))
-	if o.Label != "" {
-		name = o.Label + "-" + name
-	}
+	m.Note = strings.TrimSpace(o.Label)
+	name := archiveName(now.Local(), host, runtime.GOOS, m)
 	out := filepath.Join(o.Dest, name+archive.Ext)
 	for i := 2; exists(out); i++ {
 		out = filepath.Join(o.Dest, fmt.Sprintf("%s-%d%s", name, i, archive.Ext))
@@ -524,6 +522,26 @@ func countFiles(p profile.Profile, files []archive.FileEntry, counts map[string]
 			}
 		}
 	}
+}
+
+// archiveName reads at a glance and sorts by date:
+// 2026-12-18_14-30_omarchy-linux_12-chats[_before-reinstall]. Restore reads the manifest, never the name.
+func archiveName(local time.Time, host, goos string, m *archive.Manifest) string {
+	what := "full-profiles"
+	if m.Partial {
+		what = fmt.Sprintf("%d-chats", len(m.Sessions))
+		if len(m.Sessions) == 1 {
+			what = "1-chat"
+		}
+	}
+	name := fmt.Sprintf("%s_%s-%s_%s", local.Format("2006-01-02_15-04"), strings.ToLower(sanitize(host)), goos, what)
+	if note := strings.ToLower(sanitize(m.Note)); note != "" {
+		if len(note) > 40 {
+			note = strings.TrimRight(note[:40], "-")
+		}
+		name += "_" + note
+	}
+	return name
 }
 
 func sanitize(s string) string {

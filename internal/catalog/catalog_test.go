@@ -34,7 +34,12 @@ func TestClassifyNoise(t *testing.T) {
 		want        string
 	}{
 		{"sidechain", "Subagent task", "SessionBridge", "/home/u/SessionBridge", 8, true, "sidechain"},
-		{"observer", "Track memory", "observer-sessions", "/home/u/observer-sessions", 6, false, "temp-workspace"},
+		{"observer", "Track memory", "observer-sessions", "/home/u/observer-sessions", 6, false, "memory-plugin"},
+		{"observer-numbered", "claude-mem observer", "-31", "/home/u/.claude-mem/observer-sessions/-31", 2, false, "memory-plugin"},
+		{"observer-numbered-plain", "claude-mem observer", "24", "/home/u/.claude-mem/observer-sessions/24", 2, false, "memory-plugin"},
+		{"claude-mem-root", "Plugin setup", ".claude-mem", "/home/u/.claude-mem", 5, false, "memory-plugin"},
+		{"claude-mem-windows", "claude-mem observer", "-3", `C:\Users\u\.claude-mem\observer-sessions\-3`, 2, false, "memory-plugin"},
+		{"real-chat-about-mem", "Fix claude-mem config", "claude-mem-docs", "/home/u/work/claude-mem-docs", 9, false, ""},
 		{"scratch", "Quick test", "scratch-2026-11-21-30c151", "/tmp/scratch-2026-11-21-30c151", 4, false, "temp-workspace"},
 		{"tmp-exact", "Check", "tmp", "/tmp", 2, false, "temp-workspace"},
 		{"probe-ok", "Reply with exactly OK", "seo_api", "/home/u/seo_api", 2, false, "probe"},

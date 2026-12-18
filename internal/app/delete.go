@@ -11,6 +11,7 @@ import (
 	"sessionbridge/internal/catalog"
 	"sessionbridge/internal/config"
 	"sessionbridge/internal/profile"
+	"sessionbridge/internal/progress"
 	"sessionbridge/internal/sqlitesnap"
 )
 
@@ -23,9 +24,10 @@ type DeleteSessionRequest struct {
 
 // DeleteSessionsRequest requests permanent deletion of multiple local sessions.
 type DeleteSessionsRequest struct {
-	Keys        []string `json:"keys"`
-	ConfirmStep int      `json:"confirm_step"`
-	ConfirmText string   `json:"confirm_text"`
+	Keys        []string      `json:"keys"`
+	ConfirmStep int           `json:"confirm_step"`
+	ConfirmText string        `json:"confirm_text"`
+	Progress    progress.Func `json:"-"` // optional: one event per session, for the GUI progress bar
 }
 
 // DeleteSessionResult summarizes a completed session deletion.
@@ -165,7 +167,8 @@ func (s *Service) DeleteSessions(req DeleteSessionsRequest) (*DeleteSessionsResu
 	}
 	profSet := map[string]bool{}
 	var profList []string
-	for _, target := range targets {
+	for i, target := range targets {
+		progress.Emit(req.Progress, progress.Event{Stage: "Deleting", Label: target.Title, Index: i, Total: len(targets)})
 		r := deleteSessionTarget(target, rootDirs)
 		batch.Deleted = append(batch.Deleted, *r)
 		batch.FilesRemoved += r.FilesRemoved
@@ -176,6 +179,8 @@ func (s *Service) DeleteSessions(req DeleteSessionsRequest) (*DeleteSessionsResu
 			profList = append(profList, target.Profile)
 		}
 	}
+
+	progress.Emit(req.Progress, progress.Event{Stage: "Deleted", Index: len(targets), Total: len(targets)})
 
 	archiveLabel := targets[0].Title + " (" + targets[0].Key + ")"
 	if len(targets) > 1 {

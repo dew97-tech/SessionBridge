@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"sessionbridge/internal/proc"
+	"sessionbridge/internal/progress"
 	"sessionbridge/internal/sqlitesnap"
 )
 
@@ -202,13 +203,19 @@ func TestDeleteSessionsBatch(t *testing.T) {
 	}
 
 	// Execute batch across claude-code + antigravity + one already-missing key.
+	var events []progress.Event
 	res, err := svc.DeleteSessions(DeleteSessionsRequest{
 		Keys:        []string{"claude-code:sess-a", "antigravity:ag-batch", "claude-code:sess-a", "claude-code:missing"},
 		ConfirmStep: 2,
 		ConfirmText: "DELETE",
+		Progress:    func(ev progress.Event) { events = append(events, ev) },
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// One step per deleted session, then a final 2/2 so the GUI bar reaches 100%.
+	if len(events) != 3 || events[0].Index != 0 || events[2].Index != 2 || events[2].Total != 2 {
+		t.Fatalf("unexpected progress events: %+v", events)
 	}
 	if len(res.Deleted) != 2 || res.FilesRemoved < 2 {
 		t.Fatalf("unexpected batch result: %+v", res)
