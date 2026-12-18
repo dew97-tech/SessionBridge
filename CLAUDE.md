@@ -57,4 +57,18 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 - `phase0/` (Python spike) duplicates the path rules. Delete it after the Omarchy run.
 - The newer-copy check uses file times only, so a wrong clock on one OS can pick the wrong copy; the replaced file stays in quarantine.
 
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues for this repo (`gh` CLI). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. Both are created only when needed. `docs/` is excluded from git, so new files there need `git add -f`. See `docs/agents/domain.md`.
+
 @AGENTS.md
