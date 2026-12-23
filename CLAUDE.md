@@ -21,18 +21,22 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 
 - `archive.Format = "chatvault/1"` and `redact.Marker = "<chatvault:redacted>"` are written inside existing archives. Renaming them breaks existing backups.
 - Backup must never write into app folders. SQLite is read via `VACUUM INTO`: on copies when the app is closed, read-only when it is running.
-- Secrets never go into archives: the `profile.Sensitive` files, redacted JSON keys, and the redacted `state.vscdb` rows. Restore puts the target machine's own values back.
+- Secrets never go into archives: the `profile.Sensitive` files, `.env` files (`profile.IsEnvFile`), secret JSON strings (by key name or by value, `internal/redact`), and the redacted `state.vscdb` rows. Restore puts the target machine's own values back. Ordinary `env` values such as `EDITOR` are kept on purpose.
+- Archives, sidecars and server uploads are `0600`; folders SessionBridge creates are `0700`. Existing folders keep their mode.
 - Restore never deletes. Replaced files go to `.sessionbridge-prerestore-<ts>/` next to the app's data. Older ones are named `.chatvault-prerestore-*`; `restore.Leftovers` lists both.
 
 ## Restore & Sync rules (internal/restore, internal/remote, internal/config)
 
 - **Whole profiles:** same OS only. Takes a full safety backup, then makes the selected files exactly match the archive.
-- **Selected sessions:** either OS. Only adds or updates. No full safety backup (quarantine covers it).
+- **Selected sessions:** either OS. Only adds or updates. No full safety backup (quarantine covers it). Only chat files are accepted (`isSessionFile` in `restore.go`); extend it when `internal/catalog` adds a new kind of session file.
 - **Conflict policies (`internal/restore/conflict.go`):** `smart` (default: SHA-256 identical skip + semantic UTC timestamp + turn/step-count guardrail), `keep-newer`, `keep-richer`, `skip-existing`, `prefer-archive`.
 - A kept Antigravity conversation also keeps its live row in `conversation_summaries.db`. Rows are upserted in one transaction per DB, and `DBSnapshots` are restored in reverse if a later DB or swap fails.
 - **Rollback (`internal/restore/rollback.go`):** `restore-<ts>.journal.json` tracks moves, newly added files, and `db_snapshots` for `sessionbridge rollback`.
 - Running apps are checked before planning (`Preflight`) and again right before the swap.
 - **Secrets (`secrets.json`, `0600`):** holds `remote_password`, `remote_key_passphrase`, and `archive_passphrase` for HostTier VPC SFTP sync (`internal/remote`). Never archived and never returned in plaintext over the GUI API.
+- **Server encryption (`internal/remote`):** with `remote.encrypt` on, the archive and its `.manifest.json` are both encrypted (same file names, so old plain sidecars still read). `ErrPlainArchive` blocks plain archives unless the caller allows them; sync skips them and re-uploads local chats encrypted.
+- **Host keys:** a server known under any key type must present a recorded key; `known_hosts` read errors stop the connection.
+- **GUI launch:** the browser gets a one-time `?launch=` link. The lasting token goes only into the cookie and page, never on a command line (`--no-open` prints it for automation).
 - Path rewriting (`internal/pathmap`):
   - `Targets[sessionKey]` (the folder the user picked) relocates paths under the session's `ProjectPath`.
   - Other paths go through the config `pathmap`. Unmapped paths are kept, with a warning.
