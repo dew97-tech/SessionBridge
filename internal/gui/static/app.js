@@ -215,7 +215,7 @@ function notify(msg, kind = 'ok') {
     el.classList.add('toast-leaving');
     el.addEventListener('animationend', removeNow, { once: true });
     setTimeout(removeNow, 220);
-  }, 4600);
+  }, kind === 'ok' ? 4600 : 12000);
 }
 
 // ---- Navigation & Theme
@@ -232,6 +232,7 @@ function switchView(name) {
     else b.removeAttribute('aria-current');
   });
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  document.querySelector('.main').scrollTop = 0;
   if (name === 'restore') loadArchives();
   if (name === 'remote') loadRemoteList();
   if (name === 'history') loadHistory();
@@ -1937,7 +1938,9 @@ function openCleanArchiveModal(arch, isRemote) {
       remove_keys: Array.from(removeSet),
       replace_remote: replaceRemote,
     };
-    runJobModal('Cleaning Backup Archive', '/api/archives/clean', payload, showCleanArchiveResult);
+    confirmUnencrypted(isRemote ? arch : null, allowPlain => {
+      runJobModal('Cleaning Backup Archive', '/api/archives/clean', { ...payload, allow_plain: allowPlain }, showCleanArchiveResult);
+    });
   };
 
   showModal(`Clean Archive · ${pathBaseName(arch.rel || arch.name)}`, bodyHTML, [
@@ -2277,9 +2280,11 @@ async function loadArchives(explicitRefresh = false) {
     wrap.querySelectorAll('.dl-rem-btn').forEach(b => {
       b.onclick = () => {
         const ra = state.remoteArchives[b.dataset.idx];
-        runJobModal('Downloading from your server', '/api/remote/download', { name: ra.name }, res => {
-          closeModal();
-          openArchiveForRestore({ path: res.local_path, manifest: res.manifest, name: ra.name });
+        confirmUnencrypted(ra, allowPlain => {
+          runJobModal('Downloading from your server', '/api/remote/download', { name: ra.name, allow_plain: allowPlain }, res => {
+            closeModal();
+            openArchiveForRestore({ path: res.local_path, manifest: res.manifest, name: ra.name });
+          });
         });
       };
     });
@@ -2301,6 +2306,20 @@ async function loadArchives(explicitRefresh = false) {
   } catch (err) {
     wrap.innerHTML = `<div class="danger-banner panel-notice">${ICO.danger}<div>${esc(err.message)}</div></div>`;
   }
+}
+
+function confirmUnencrypted(ra, proceed) {
+  if (!ra || ra.encrypted || !state.config?.remote?.encrypt) {
+    proceed(false);
+    return;
+  }
+  showModal('Open an unencrypted backup?', `
+    <div class="warn-banner">${ICO.warn}<div>Encryption is turned on, but <code>${esc(ra.name)}</code> is not encrypted. Someone with access to your server could have changed it.</div></div>
+    <p>Continue only if you made this backup before turning encryption on.</p>
+  `, [
+    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+    { label: 'I made it, continue', cls: 'btn-primary', onClick: () => proceed(true) },
+  ]);
 }
 
 function openArchiveForRestore(arch) {
@@ -2959,6 +2978,7 @@ function renderRemoteForm() {
   document.getElementById('remDir').value = r.remote_dir || '/backups/sessionbridge';
   document.getElementById('remEncrypt').checked = !!r.encrypt;
   document.getElementById('remKeepLast').value = r.keep_last || 0;
+  document.getElementById('remPassword').placeholder = state.secrets && state.secrets.has_remote_password ? 'Leave blank to keep the saved password' : '';
   document.getElementById('remPwSaved').classList.toggle('hidden', !(state.secrets && state.secrets.has_remote_password));
   document.getElementById('remArchPwSaved').classList.toggle('hidden', !(state.secrets && state.secrets.has_archive_passphrase));
   clearRemoteValidation();
@@ -3253,9 +3273,9 @@ function renderSettings() {
     const key = `${p.name}.${r.id}`;
     const ov = (state.config.overrides && state.config.overrides[key]) || '';
     return `<div class="dest-row">
-      <label class="field-label">${esc(appPretty(p.name))} (${esc(r.id)})</label>
+      <label class="field-label" for="ov-${esc(key)}">${esc(appPretty(p.name))} (${esc(r.id)})</label>
       <div class="input-group grow">
-        <input type="text" class="ov-inp" data-key="${esc(key)}" value="${esc(ov)}" placeholder="${esc(r.path || '(not detected)')}">
+        <input type="text" id="ov-${esc(key)}" class="ov-inp" data-key="${esc(key)}" value="${esc(ov)}" placeholder="${esc(r.path || '(not detected)')}">
         <button class="btn btn-sm btn-secondary ov-browse" type="button" data-key="${esc(key)}">Browse</button>
       </div>
     </div>`;
@@ -3317,7 +3337,10 @@ function renderSettings() {
 document.getElementById('addPathMapBtn').onclick = async () => {
   const windows = document.getElementById('pmWin').value.trim();
   const linux = document.getElementById('pmLin').value.trim();
-  if (!windows || !linux) return;
+  if (!windows || !linux) {
+    notify('Enter both the Windows folder and the Linux folder.', 'err');
+    return;
+  }
   const res = await api('/api/pathmap', { method: 'POST', body: { windows, linux } });
   state.config.pathmap = res.pathmap;
   document.getElementById('pmWin').value = '';
@@ -3328,7 +3351,10 @@ document.getElementById('addPathMapBtn').onclick = async () => {
 
 document.getElementById('addPresetBtn').onclick = async () => {
   const name = document.getElementById('presetName').value.trim();
-  if (!name) return;
+  if (!name) {
+    notify('Give the preset a name first.', 'err');
+    return;
+  }
   const preset = {
     name,
     direction: 'backup',
@@ -3622,7 +3648,8 @@ function renderHome() {
     return;
   }
   const running = new Set(st.running_apps || []);
-  const pull = st.remote_newer || [];
+  const pull = (st.remote_newer || []).filter(d => !d.unencrypted);
+  const unencrypted = (st.remote_newer || []).length - pull.length;
   const bringIn = pull.filter(d => !d.needs_map && !running.has(d.profile));
   const waiting = pull.filter(d => !d.needs_map && running.has(d.profile));
   const needsFolder = pull.filter(d => d.needs_map);
@@ -3635,9 +3662,19 @@ function renderHome() {
   if (needsFolder.length) {
     notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${plural(needsFolder.length, 'chat comes', 'chats come')} from a folder this computer doesn’t know yet. Add it under Settings → Matching folders.</div></div>`;
   }
+  if (unencrypted) {
+    notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${plural(unencrypted, 'newer chat is', 'newer chats are')} only in a backup that isn’t encrypted, so sync skips ${unencrypted === 1 ? 'it' : 'them'}. Open that backup from Restore chats if you made it yourself.</div></div>`;
+  }
+  if (st.locked_archives) {
+    notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${plural(st.locked_archives, 'server backup', 'server backups')} can’t be read with this computer’s passphrase. Check it under Your server.</div></div>`;
+  }
   const last = st.latest_backup_at ? `Last upload ${fmtDate(st.latest_backup_at)}` : 'Nothing uploaded yet';
-  if (!bringIn.length && !up.length) {
+  if (!bringIn.length && !up.length && !unencrypted && !st.locked_archives) {
     homeSet(ICO.ok, 'All your chats are synced', `${last} · ${plural(st.total_local || 0, 'chat', 'chats')} on this computer`, homeSync, 'Sync now');
+    return;
+  }
+  if (!bringIn.length && !up.length) {
+    homeSet(ICO.warn, 'Some server backups need your attention', last, homeSync, 'Sync now');
     return;
   }
   const parts = [];
@@ -3658,7 +3695,7 @@ async function homeSync() {
   renderHome();
   if (!st.folder_live) return;
   const running = new Set(st.running_apps || []);
-  const bringIn = (st.remote_newer || []).filter(d => !d.needs_map && !running.has(d.profile));
+  const bringIn = (st.remote_newer || []).filter(d => !d.unencrypted && !d.needs_map && !running.has(d.profile));
   const up = st.local_newer || [];
   if (!bringIn.length && !up.length) {
     notify('Everything is already synced.', 'ok');
@@ -3743,6 +3780,9 @@ function openSetupWizard() {
     { label: 'Connect', id: 'wzConnectBtn', cls: 'btn-primary', onClick: wizardConnect },
   ]);
   document.getElementById('wzHost').focus();
+  document.querySelector('.wizard-fields').onkeydown = e => {
+    if (e.key === 'Enter' && e.target instanceof HTMLInputElement) document.getElementById('wzConnectBtn').click();
+  };
 }
 
 async function wizardConnect() {
@@ -3778,10 +3818,16 @@ async function wizardConnect() {
     btn.textContent = 'Connect';
     return;
   }
+  let existing = [];
+  try {
+    existing = (await api('/api/archives?source=remote')).remote || [];
+  } catch {}
+  const encrypt = !!state.config.remote.encrypt || !existing.length || existing.some(a => a.encrypted);
+  const savedPhrase = !!(state.secrets && state.secrets.has_archive_passphrase);
   showModal('Your server is connected', `
     <div class="ok-banner">${ICO.ok}<div>SessionBridge can save chats to <strong>${esc(state.config.remote.host)}</strong>.</div></div>
-    <label class="check-inline"><input type="checkbox" id="wzEncrypt"> Lock my backups with a passphrase (optional)</label>
-    <label class="field-label hidden" id="wzPassphraseWrap">Passphrase<input id="wzPassphrase" type="password" autocomplete="new-password"></label>
+    <label class="check-inline"><input type="checkbox" id="wzEncrypt"${encrypt ? ' checked' : ''}> Lock my backups with a passphrase (recommended)</label>
+    <label class="field-label${encrypt ? '' : ' hidden'}" id="wzPassphraseWrap">Passphrase<input id="wzPassphrase" type="password" autocomplete="new-password" placeholder="${savedPhrase ? 'Saved (leave blank to keep)' : ''}"></label>
     <p class="muted">If you use a passphrase, you need it on every computer. It can’t be recovered if you forget it.</p>
   `, [{ label: 'Finish', id: 'wzFinishBtn', cls: 'btn-primary', onClick: wizardFinish }]);
   document.getElementById('wzEncrypt').onchange = e => document.getElementById('wzPassphraseWrap').classList.toggle('hidden', !e.target.checked);
@@ -3790,15 +3836,17 @@ async function wizardConnect() {
 async function wizardFinish() {
   const enc = document.getElementById('wzEncrypt').checked;
   const phrase = document.getElementById('wzPassphrase').value;
-  if (enc && !phrase) {
+  if (enc && !phrase && !(state.secrets && state.secrets.has_archive_passphrase)) {
     notify('Enter a passphrase, or untick the box.', 'err');
     return;
   }
-  if (enc) {
+  if (enc !== !!state.config.remote.encrypt || (enc && phrase)) {
     const cfg = Object.assign({}, state.config);
-    cfg.remote = Object.assign({}, cfg.remote, { encrypt: true });
+    cfg.remote = Object.assign({}, cfg.remote, { encrypt: enc });
+    const body = { config: cfg };
+    if (enc && phrase) body.archive_passphrase = phrase;
     try {
-      const res = await api('/api/config', { method: 'POST', body: { config: cfg, archive_passphrase: phrase } });
+      const res = await api('/api/config', { method: 'POST', body });
       state.config = res.config;
       state.secrets = res.secrets;
       renderRemoteForm();

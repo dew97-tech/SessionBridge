@@ -37,7 +37,7 @@ usage:
   sessionbridge backup   [--profile a,b | --session k1,k2] [--optional] [--dest DIR] [--verify] [--upload]
   sessionbridge list     [--dest DIR]
   sessionbridge verify   ARCHIVE
-  sessionbridge restore  ARCHIVE [--profile a,b | --session k1,k2 [--to FOLDER]] [--on-conflict POLICY] [--yes]
+  sessionbridge restore  ARCHIVE [--profile a,b | --session k1,k2 [--to FOLDER]] [--on-conflict POLICY] [--allow-plain] [--yes]
   sessionbridge rollback [JOURNAL] [--yes]          undo a restore using its journal (dry run without --yes)
   sessionbridge clean    [--older-than 7d] [--yes]  remove old quarantine folders and pre-restore archives
   sessionbridge history  [--limit 30]               show past backup/restore/verify/rollback operations
@@ -46,7 +46,7 @@ usage:
   sessionbridge sync     [--yes] [--confirm] [--push-only] [--pull-only] [--json]  pull newer & push local sessions with HostTier VPC
   sessionbridge pathmap  sync                       merge Windows <-> Linux pathmap entries with HostTier VPC
   sessionbridge autosync status | install [--every 30m] | uninstall   manage automatic background VPC uploads
-  sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME
+  sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME [--allow-plain]
   sessionbridge update [--check]                    pull GitHub main (git clone) or download the latest release, install, and re-point launcher + auto-sync
   sessionbridge version                             show this build's version and commit
   sessionbridge install-desktop                     create an Omarchy .desktop launcher or Windows Start Menu shortcut
@@ -160,6 +160,7 @@ func run(args []string) error {
 	limit := fs.Int("limit", 30, "history: max entries to show")
 	pushOnly := fs.Bool("push-only", false, "sync: only upload local newer/missing sessions")
 	pullOnly := fs.Bool("pull-only", false, "sync: only pull remote newer/missing sessions")
+	allowPlain := fs.Bool("allow-plain", false, "restore, remote pull: accept an unencrypted server backup while encryption is on")
 	check := fs.Bool("check", false, "update: only report whether a newer build exists")
 	confirm := fs.Bool("confirm", false, "sync: ask with a desktop popup before changing anything (no answer = skip)")
 	every := fs.Duration("every", 30*time.Minute, "autosync install: interval between background uploads")
@@ -244,7 +245,7 @@ func run(args []string) error {
 		archPath := pos[0]
 		if strings.HasPrefix(archPath, "remote:") {
 			name := strings.TrimPrefix(archPath, "remote:")
-			archPath, err = svc.RemoteDownload(context.Background(), name, cliProgress())
+			archPath, err = svc.RemoteDownload(context.Background(), name, *allowPlain, cliProgress())
 			if err != nil {
 				return err
 			}
@@ -394,7 +395,7 @@ func run(args []string) error {
 		fmt.Printf("preset %q complete: %s (%.1f MB)\n", pos[0], sum.ArchivePath, float64(sum.SizeBytes)/1e6)
 		return nil
 	case "remote":
-		return runRemote(svc, pos)
+		return runRemote(svc, pos, *allowPlain)
 	case "sync":
 		return runSync(svc, *yes, *pushOnly, *pullOnly, *confirm, *asJSON)
 	case "pathmap":
@@ -438,7 +439,7 @@ func runUILoop(svc *app.Service, mode string, guiOpts gui.Options) error {
 	}
 }
 
-func runRemote(svc *app.Service, pos []string) error {
+func runRemote(svc *app.Service, pos []string, allowPlain bool) error {
 	if len(pos) == 0 {
 		return errors.New("usage: sessionbridge remote [test | ls | push ARCHIVE | pull NAME]")
 	}
@@ -485,7 +486,7 @@ func runRemote(svc *app.Service, pos []string) error {
 		if len(pos) != 2 {
 			return errors.New("usage: sessionbridge remote pull REMOTE_NAME")
 		}
-		lp, err := svc.RemoteDownload(ctx, pos[1], cliProgress())
+		lp, err := svc.RemoteDownload(ctx, pos[1], allowPlain, cliProgress())
 		if err != nil {
 			return err
 		}
@@ -530,7 +531,9 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 		fmt.Printf("  Remote newer / missing locally: %d\n", len(st.RemoteNewer))
 		for _, d := range st.RemoteNewer {
 			tag := d.TargetPath
-			if d.NeedsMap {
+			if d.Unencrypted {
+				tag = "SKIPPED: UNENCRYPTED BACKUP"
+			} else if d.NeedsMap {
 				tag = "NEEDS PATHMAP"
 			} else if tag == "" {
 				tag = "same path"
@@ -573,7 +576,7 @@ func confirmSync(ctx context.Context, svc *app.Service, pull, push bool) (bool, 
 	nPull, nPush := 0, 0
 	if pull {
 		for _, d := range st.RemoteNewer {
-			if !d.NeedsMap && !slices.Contains(st.RunningApps, d.Profile) {
+			if !d.NeedsMap && !d.Unencrypted && !slices.Contains(st.RunningApps, d.Profile) {
 				nPull++
 			}
 		}

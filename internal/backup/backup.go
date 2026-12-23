@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -32,6 +33,8 @@ import (
 const ToolVersion = "0.1.0-phase1"
 
 var secretRe = regexp.MustCompile(profile.SecretKeyRegex)
+
+const envSkipReason = "environment file: may hold passwords or keys"
 
 // Options control a backup run.
 type Options struct {
@@ -85,7 +88,7 @@ func CheckDestWritable(dir string) error {
 	if dir == "" {
 		return errors.New("backup destination directory is empty")
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return wrapDestError(dir, err)
 	}
 	f, err := os.CreateTemp(dir, ".sessionbridge-writecheck-*")
@@ -265,6 +268,10 @@ func collectSessions(o Options, procs []proc.Process, procsUnknown bool, version
 				pe.Skipped = append(pe.Skipped, archive.Skipped{Path: f.Root + "/" + f.Rel, Reason: err.Error()})
 				continue
 			}
+			if profile.IsEnvFile(f.Rel) {
+				pe.Skipped = append(pe.Skipped, archive.Skipped{Path: f.Root + "/" + f.Rel, Reason: envSkipReason})
+				continue
+			}
 			if !seen[ap] {
 				fe, err := stageFile(f.Abs, filepath.Join(stage, filepath.FromSlash(ap)), f.Rel, r, pe.AppRunning, pe)
 				if err != nil {
@@ -316,7 +323,7 @@ func indexSessions(o Options, procs []proc.Process, m *archive.Manifest) {
 		for _, f := range s.Files {
 			ap := f.ArchivePath()
 			if !have[ap] {
-				if f.Profile == s.Profile { // a missing Code-tab JSON (other profile not backed up) is fine
+				if f.Profile == s.Profile && !profile.IsEnvFile(f.Rel) { // a missing Code-tab JSON (other profile not backed up) is fine
 					complete = false
 				}
 				continue
@@ -359,7 +366,13 @@ func walkSelected(r profile.Root, dir string, optional bool, onSkip func(rel, re
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || !r.Selected(rel, optional) {
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if !r.Selected(rel, optional) {
+			if onSkip != nil && profile.IsEnvFile(rel) && r.Selected(path.Join(path.Dir(rel), "x"), optional) {
+				onSkip(rel, envSkipReason)
+			}
 			return nil
 		}
 		return fn(rel, full)

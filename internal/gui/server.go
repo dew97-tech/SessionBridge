@@ -69,6 +69,7 @@ type jobSnapshot struct {
 type server struct {
 	svc       *app.Service
 	token     string
+	launch    string
 	host      string
 	mu        sync.Mutex
 	jobs      map[string]*jobState
@@ -115,7 +116,11 @@ func RunWithOptions(svc *app.Service, opts Options) (Result, error) {
 		close(errCh)
 	}()
 
-	url := fmt.Sprintf("http://%s/?token=%s", ln.Addr().String(), s.token)
+	param := "launch=" + s.launch
+	if opts.NoOpen {
+		param = "token=" + s.token
+	}
+	url := fmt.Sprintf("http://%s/?%s", ln.Addr().String(), param)
 	if v := os.Getenv("SB_START_VIEW"); v != "" {
 		url += "&view=" + neturl.QueryEscape(v)
 	}
@@ -174,14 +179,29 @@ func RunWithOptions(svc *app.Service, opts Options) (Result, error) {
 }
 
 func newServer(svc *app.Service, host string) *server {
+	return &server{
+		svc:    svc,
+		token:  newToken(),
+		launch: newToken(),
+		host:   host,
+		jobs:   map[string]*jobState{},
+	}
+}
+
+func newToken() string {
 	var b [24]byte
 	_, _ = rand.Read(b[:])
-	return &server{
-		svc:   svc,
-		token: hex.EncodeToString(b[:]),
-		host:  host,
-		jobs:  map[string]*jobState{},
+	return hex.EncodeToString(b[:])
+}
+
+func (s *server) useLaunchToken(tok string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.launch == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(s.launch)) != 1 {
+		return false
 	}
+	s.launch = ""
+	return true
 }
 
 func (s *server) routes() http.Handler {
@@ -194,8 +214,8 @@ func (s *server) routes() http.Handler {
 			fileSrv.ServeHTTP(w, r)
 			return
 		}
-		tok := r.URL.Query().Get("token")
-		if subtle.ConstantTimeCompare([]byte(tok), []byte(s.token)) == 1 {
+		q := r.URL.Query()
+		if subtle.ConstantTimeCompare([]byte(q.Get("token")), []byte(s.token)) == 1 || s.useLaunchToken(q.Get("launch")) {
 			http.SetCookie(w, &http.Cookie{
 				Name:     "sb_token",
 				Value:    s.token,
@@ -738,7 +758,8 @@ func (s *server) handleRemoteUpload(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleRemoteDownload(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		AllowPlain bool   `json:"allow_plain,omitempty"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -747,7 +768,7 @@ func (s *server) handleRemoteDownload(w http.ResponseWriter, r *http.Request) {
 	id := s.startJob("download", func(prog progress.Func) (any, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
-		localPath, err := s.svc.RemoteDownload(ctx, req.Name, prog)
+		localPath, err := s.svc.RemoteDownload(ctx, req.Name, req.AllowPlain, prog)
 		if err != nil {
 			return nil, err
 		}

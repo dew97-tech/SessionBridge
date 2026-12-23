@@ -474,11 +474,17 @@ func buildPlan(m *archive.Manifest, entries []archive.ProfileEntry, overrides ma
 				}
 			}
 			for rel := range archived {
-				if !onDisk[rel] {
+				if onDisk[rel] {
+					continue
+				}
+				if _, err := os.Lstat(filepath.Join(rp.Dir, filepath.FromSlash(rel))); err == nil {
+					rp.Replace = append(rp.Replace, rel)
+				} else {
 					rp.Add = append(rp.Add, rel)
 				}
 			}
 			sort.Strings(rp.Add)
+			sort.Strings(rp.Replace)
 			plans = append(plans, rp)
 		}
 	}
@@ -535,6 +541,18 @@ func sessionRewrite(s archive.SessionEntry, o Options, cross bool) pathmap.Rewri
 	return nil
 }
 
+func isSessionFile(prof, root, rel string) bool {
+	switch prof + "/" + root {
+	case "claude-code/home":
+		return match.Any([]string{"projects/*/*.jsonl", "projects/*/*/**"}, rel)
+	case "claude-desktop/data":
+		return match.Match("claude-code-sessions/**/local_*.json", rel)
+	case "antigravity/data", "antigravity-ide/data", "antigravity-cli/data":
+		return match.Any([]string{"conversations/*.db", "conversations/*.pb", "brain/**", "annotations/*.pbtxt"}, rel)
+	}
+	return false
+}
+
 // buildSessionPlan adds or replaces exactly the selected sessions' files; nothing is removed.
 func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chosen []archive.SessionEntry, o Options, cross bool) ([]RootPlan, map[string]pathmap.Rewrite, map[string]string, error) {
 	kinds := map[string]string{}
@@ -573,6 +591,9 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 			parts := strings.SplitN(ap, "/", 3)
 			if len(parts) != 3 {
 				return nil, nil, nil, fmt.Errorf("bad archive path %q", ap)
+			}
+			if !isSessionFile(parts[0], parts[1], parts[2]) {
+				return nil, nil, nil, fmt.Errorf("refusing to restore %q: this archive lists %s, which is not a chat file, so it may have been tampered with", s.Title, ap)
 			}
 			key := parts[0] + "/" + parts[1]
 			i, ok := idx[key]

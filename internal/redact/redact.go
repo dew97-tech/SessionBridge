@@ -13,8 +13,8 @@ import (
 // Marker replaces redacted values inside archives.
 const Marker = "<chatvault:redacted>" // old project name; inside existing archives, do not change
 
-// JSON returns a copy of data with string values under keys matching keyRe replaced by
-// Marker, plus the JSON paths that were redacted.
+// JSON returns a copy of data with secret strings (under keys matching keyRe, or recognizable
+// as tokens, passwords or logins by their value) replaced by Marker, plus the JSON paths that were redacted.
 func JSON(data []byte, keyRe *regexp.Regexp) ([]byte, []string, error) {
 	var v any
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -23,26 +23,94 @@ func JSON(data []byte, keyRe *regexp.Regexp) ([]byte, []string, error) {
 		return nil, nil, err
 	}
 	var paths []string
-	v = walk(v, "$", func(path, key string, val any) any {
-		if key == "" || !keyRe.MatchString(key) {
-			return val
-		}
-		if s, ok := val.(string); ok && s != "" {
+	hide := func(path string, val any) any {
+		if s, ok := val.(string); ok && s != "" && s != Marker {
 			paths = append(paths, path)
 			return Marker
 		}
-		// secret-named object/array: every string beneath it is treated as secret
-		return walk(val, path, func(p, _ string, leaf any) any {
-			if s, ok := leaf.(string); ok && s != "" {
-				paths = append(paths, p)
-				return Marker
+		return val
+	}
+	v = walk(v, "$", func(path, key string, val any) any {
+		if key != "" && keyRe.MatchString(key) {
+			if _, ok := val.(string); ok {
+				return hide(path, val)
 			}
-			return leaf
-		})
+			// secret-named object/array: every string beneath it is treated as secret
+			return walk(val, path, func(p, _ string, leaf any) any { return hide(p, leaf) })
+		}
+		switch t := val.(type) {
+		case string:
+			parent := strings.ToLower(strings.TrimSuffix(path, "."+key))
+			if secretValue(t, keyRe) || secretMember(parent, key, t) {
+				return hide(path, val)
+			}
+		case []any:
+			for i := 1; i < len(t); i++ {
+				flag, _ := t[i-1].(string)
+				arg, _ := t[i].(string)
+				if strings.HasPrefix(flag, "-") && !strings.HasPrefix(arg, "-") && secretName(flag, keyRe) && plainText(arg) != "$" {
+					t[i] = hide(path+"["+itoa(i)+"]", arg)
+				}
+			}
+		}
+		return val
 	})
 	sort.Strings(paths)
 	out, err := marshal(v)
 	return out, paths, err
+}
+
+var (
+	envRef       = regexp.MustCompile(`\$\{\w+\}`)
+	shortName    = regexp.MustCompile(`(?i)(^|[_-])(pat|key|auth|pwd|pass|dsn|creds?)$`)
+	countName    = regexp.MustCompile(`(?i)tokens$`)
+	plainHeader  = regexp.MustCompile(`(?i)^(accept(-.*)?|content-type|user-agent)$`)
+	knownSecret  = regexp.MustCompile(`\b(sk-[\w-]{16,}|gh[opusr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|(AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)`)
+	authScheme   = regexp.MustCompile(`(?i)\b(bearer\s+[\w.~+/=-]{8,}|basic\s+[a-z0-9+/]{16,}={0,2})`)
+	urlLogin     = regexp.MustCompile(`://[^/\s:@]*:[^/\s@$]+@`)
+	urlQuery     = regexp.MustCompile(`[?&]([\w.-]+)=([^&\s"'$]+)`)
+	assignment   = regexp.MustCompile(`(?:^|[\s"'(;])-{0,2}([\w.-]+)=["']?([^\s"'$*;)]+)`)
+	headerText   = regexp.MustCompile(`(?:^|["'])([\w-]+):\s*([^\s"'$*]+)`)
+	flagArgument = regexp.MustCompile(`(?:^|\s)(--?[\w-]+)\s+["']?([^\s"'$*-][^\s"']*)`)
+)
+
+func plainText(s string) string { return envRef.ReplaceAllString(s, "$$") }
+
+func secretName(name string, keyRe *regexp.Regexp) bool {
+	return !countName.MatchString(name) && (keyRe.MatchString(name) || shortName.MatchString(name))
+}
+
+func secretMember(parent, key, val string) bool {
+	if key == "" || strings.HasPrefix(plainText(val), "$") {
+		return false
+	}
+	return strings.HasSuffix(parent, ".env") && shortName.MatchString(key) ||
+		strings.HasSuffix(parent, "headers") && !plainHeader.MatchString(key)
+}
+
+func secretValue(s string, keyRe *regexp.Regexp) bool {
+	s = plainText(s)
+	if knownSecret.MatchString(s) || authScheme.MatchString(s) || urlLogin.MatchString(s) {
+		return true
+	}
+	for _, m := range urlQuery.FindAllStringSubmatch(s, -1) {
+		if secretName(m[1], keyRe) || strings.EqualFold(m[1], "sig") {
+			return true
+		}
+	}
+	for _, re := range []*regexp.Regexp{assignment, flagArgument} {
+		for _, m := range re.FindAllStringSubmatch(s, -1) {
+			if secretName(m[1], keyRe) {
+				return true
+			}
+		}
+	}
+	for _, m := range headerText.FindAllStringSubmatch(s, -1) {
+		if keyRe.MatchString(m[1]) && !strings.HasPrefix(m[2], "//") {
+			return true
+		}
+	}
+	return false
 }
 
 // Restore replaces Marker values in archived with the value at the same path in current

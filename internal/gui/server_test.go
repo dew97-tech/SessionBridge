@@ -272,3 +272,39 @@ func TestKillProcessEndpoint(t *testing.T) {
 		t.Fatalf("expected antigravity still running, got %+v", res.Running)
 	}
 }
+
+func TestLaunchTokenWorksOnce(t *testing.T) {
+	svc, err := app.New(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newServer(svc, "127.0.0.1:8080")
+	h := s.routes()
+	open := func(url string, c *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, url, nil)
+		req.Host = "127.0.0.1:8080"
+		if c != nil {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	url := "/?launch=" + s.launch
+	if rec := open("/?launch=", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("empty launch token: %d", rec.Code)
+	}
+	first := open(url, nil)
+	if first.Code != http.StatusOK || len(first.Result().Cookies()) != 1 {
+		t.Fatalf("first open: %d", first.Code)
+	}
+	if rec := open(url, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("launch link worked twice: %d", rec.Code)
+	}
+	if rec := open("/?launch=", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("empty launch token after use: %d", rec.Code)
+	}
+	if rec := open(url, first.Result().Cookies()[0]); rec.Code != http.StatusOK {
+		t.Fatalf("reload with cookie: %d", rec.Code)
+	}
+}

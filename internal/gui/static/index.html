@@ -516,7 +516,7 @@
                     <span class="field-label-text">SSH Password</span>
                     <span id="remPwSaved" class="inline-status inline-status-ok hidden">Saved</span>
                   </span>
-                  <input type="password" id="remPassword" placeholder="Leave blank to keep existing">
+                  <input type="password" id="remPassword" autocomplete="off">
                 </label>
               </div>
             </div>
@@ -665,8 +665,8 @@
           <div class="panel">
             <div id="pathMapList"></div>
             <div class="inline-add">
-              <input id="pmWin" type="text" placeholder="Windows path (e.g. G:\Office Work)">
-              <input id="pmLin" type="text" placeholder="Linux path (e.g. /home/david/Documents/office)">
+              <input id="pmWin" type="text" aria-label="Windows folder" placeholder="Windows path (e.g. G:\Office Work)">
+              <input id="pmLin" type="text" aria-label="Linux folder" placeholder="Linux path (e.g. /home/david/Documents/office)">
               <button id="addPathMapBtn" class="btn btn-secondary" type="button">
                 <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
                 <span>Add Pair</span>
@@ -677,7 +677,7 @@
           <div class="panel">
             <div id="presetsList"></div>
             <div class="inline-add">
-              <input id="presetName" type="text" placeholder="Preset name (e.g. win11-to-omarchy)">
+              <input id="presetName" type="text" aria-label="Preset name" placeholder="Preset name (e.g. win11-to-omarchy)">
               <label class="check-inline"><input type="checkbox" id="presetUpload"> Upload to server</label>
               <label class="check-inline"><input type="checkbox" id="presetVerify" checked> Verify</label>
               <button id="addPresetBtn" class="btn btn-secondary" type="button">

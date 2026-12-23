@@ -117,6 +117,7 @@ type model struct {
 	acursor          int
 	archive          *archiveInfo
 	remoteArchives   bool
+	plainOK          string
 	scanning         bool
 	leftovers        string            // quarantine folders from earlier restores, summarised
 	dest             []destRow         // phDest rows
@@ -814,6 +815,11 @@ func (m model) keyArchives(s string) (tea.Model, tea.Cmd) {
 		if m.acursor < len(m.archives) {
 			a := m.archives[m.acursor]
 			if a.isRemote && m.svc != nil {
+				if m.svc.Config().Remote.Encrypt && !a.encrypted && m.plainOK != a.remoteName {
+					m.plainOK = a.remoteName
+					m.status = "this backup is not encrypted, but encryption is on; press Enter again only if you made it yourself"
+					return m, nil
+				}
 				m.phase, m.text, m.started = phWorking, "downloading from HostTier VPC…", time.Now()
 				ch := make(chan progress.Event, 32)
 				m.progCh = ch
@@ -821,7 +827,7 @@ func (m model) keyArchives(s string) (tea.Model, tea.Cmd) {
 					defer close(ch)
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 					defer cancel()
-					localPath, err := m.svc.RemoteDownload(ctx, a.remoteName, func(ev progress.Event) { ch <- ev })
+					localPath, err := m.svc.RemoteDownload(ctx, a.remoteName, true, func(ev progress.Event) { ch <- ev })
 					if err != nil {
 						return doneMsg{err: err}
 					}

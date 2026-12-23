@@ -151,11 +151,11 @@ func WriteWithProgress(outPath, stageDir string, m *Manifest, prog progress.Func
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
 		return err
 	}
 	partial := outPath + ".partial"
-	f, err := os.Create(partial)
+	f, err := os.OpenFile(partial, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -220,7 +220,12 @@ func WriteWithProgress(outPath, stageDir string, m *Manifest, prog progress.Func
 		return err
 	}
 	ok = true
-	return os.WriteFile(SidecarPath(outPath), mj, 0o644)
+	_ = os.Chmod(outPath, 0o600)
+	if err := os.WriteFile(SidecarPath(outPath), mj, 0o600); err != nil {
+		return err
+	}
+	_ = os.Chmod(SidecarPath(outPath), 0o600)
+	return nil
 }
 
 func addFile(tw *tar.Writer, src string, fe FileEntry) error {

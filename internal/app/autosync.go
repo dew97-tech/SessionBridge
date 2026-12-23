@@ -54,7 +54,7 @@ func renderSystemdUnits(exePath string, intervalMin int) (service, timer string)
 	intervalMin = clampAutoSyncInterval(intervalMin)
 	exeQuoted := systemdEscapeArg(exePath)
 	service = fmt.Sprintf(`[Unit]
-Description=SessionBridge automatic encrypted backup & VPC upload
+Description=SessionBridge automatic backup & VPC upload
 After=network-online.target
 
 [Service]

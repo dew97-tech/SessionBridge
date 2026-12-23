@@ -85,3 +85,13 @@ func TestOfficialOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestFindSourceDirIgnoresCurrentFolder(t *testing.T) {
+	evil := t.TempDir()
+	_ = os.WriteFile(filepath.Join(evil, "go.mod"), []byte("module sessionbridge\n"), 0o644)
+	_ = os.Mkdir(filepath.Join(evil, ".git"), 0o755)
+	t.Chdir(evil)
+	if got := FindSourceDir(); got == evil {
+		t.Fatalf("trusted the current folder %s", got)
+	}
+}

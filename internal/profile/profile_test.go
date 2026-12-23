@@ -62,3 +62,15 @@ func TestSelected(t *testing.T) {
 		t.Error("optional LevelDB not selected with --optional")
 	}
 }
+
+func TestEnvFilesAreNotSelected(t *testing.T) {
+	p, _ := Get("claude-code")
+	for rel, want := range map[string]bool{
+		"skills/a/.env": false, "skills/a/.env.local": false, "hooks/prod.env": false,
+		"skills/a/.env.example": true, "skills/a/environment.md": true, "skills/a/SKILL.md": true,
+	} {
+		if got := p.Roots[0].Selected(rel, false); got != want {
+			t.Errorf("Selected(%q) = %v", rel, got)
+		}
+	}
+}

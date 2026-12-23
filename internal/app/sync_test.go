@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"sessionbridge/internal/config"
 	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/proc"
+	"sessionbridge/internal/remote"
 )
 
 func startTestSFTP(t *testing.T, rootDir, wantUser, wantPass string) (string, int) {
@@ -243,6 +245,43 @@ func TestSyncPathMapAndPushPullSync(t *testing.T) {
 	if resB.PulledSessions != 1 || resB.PulledAdded < 1 {
 		t.Fatalf("expected Machine B to pull sessA, got %+v", resB)
 	}
+	encCfg := svcB.Config()
+	encCfg.Remote.Encrypt = true
+	if err := svcB.SaveConfig(encCfg); err != nil {
+		t.Fatal(err)
+	}
+	phrase := "phrase"
+	if err := svcB.UpdateSecrets(nil, nil, &phrase); err != nil {
+		t.Fatal(err)
+	}
+	plainName := filepath.Base(resA.PushedArchive)
+	if _, err := svcB.RemoteDownload(ctx, plainName, false, nil); !errors.Is(err, remote.ErrPlainArchive) {
+		t.Fatalf("plain archive accepted: %v", err)
+	}
+	if _, err := svcB.RemoteDownload(ctx, plainName, true, nil); err != nil {
+		t.Fatalf("confirmed plain archive refused: %v", err)
+	}
+	chat := filepath.Join(homeB, ".claude", "projects")
+	if err := os.Rename(chat, chat+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(chat, 0o755)
+	resSkip, err := svcB.RunSync(ctx, SyncRequest{Pull: true}, nil)
+	if err != nil || resSkip.PulledSessions != 0 || !strings.Contains(strings.Join(resSkip.Warnings, "\n"), "unencrypted") {
+		t.Fatalf("expected plain backup skipped with a warning, got %+v %v", resSkip, err)
+	}
+	_ = os.RemoveAll(chat)
+	if err := os.Rename(chat+"-away", chat); err != nil {
+		t.Fatal(err)
+	}
+	resEnc, err := svcB.RunSync(ctx, SyncRequest{Pull: true, Push: true}, nil)
+	if err != nil || !strings.HasSuffix(resEnc.PushedArchive, ".enc") {
+		t.Fatalf("expected encrypted re-upload, got %+v %v", resEnc, err)
+	}
+	if st, err := svcB.SyncStatus(ctx); err != nil || !st.InSync {
+		t.Fatalf("expected in sync after encrypted upload, got %+v %v", st, err)
+	}
+
 	// Make sure pulled session is now discoverable on Machine B.
 	ssB, err := svcB.ScanSessions(nil)
 	if err != nil || len(ssB) != 1 || ssB[0].Key != "claude-code:sessA" {

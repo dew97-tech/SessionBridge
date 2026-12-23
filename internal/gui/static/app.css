@@ -122,6 +122,7 @@
   --shadow: 0 16px 40px rgba(0, 0, 0, 0.52);
   --popover-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
   --dock-shadow: rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
 }
 
 body[data-theme="light"] {
@@ -172,6 +173,7 @@ body[data-theme="light"] {
   --shadow: 0 14px 36px rgba(20, 24, 31, 0.14);
   --popover-shadow: 0 12px 28px rgba(20, 24, 31, 0.14);
   --dock-shadow: rgba(20, 24, 31, 0.1);
+  color-scheme: light;
 }
 
 /* Theme: Warm Editorial (Cream paper, vermilion ink, serif display) */
@@ -227,6 +229,7 @@ body[data-theme="editorial"] {
   --shadow: 0 12px 30px rgba(31, 27, 22, 0.12);
   --popover-shadow: 0 10px 24px rgba(31, 27, 22, 0.14);
   --dock-shadow: rgba(31, 27, 22, 0.09);
+  color-scheme: light;
 }
 
 body[data-theme="editorial"] h1 {
@@ -1051,6 +1054,7 @@ p, .empty-hint, .guard-note, .dock-hint { text-wrap: pretty; }
   flex-direction: column;
   gap: var(--sp-2);
 }
+.roots-stack .field-label { min-width: 160px; }
 
 .field-label {
   font-weight: 500;
@@ -2297,13 +2301,23 @@ tr.archive-main-row td[data-label="File"] code {
 }
 
 .archive-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1.8fr) minmax(0, 1fr) 48px 68px auto;
+  column-gap: var(--sp-3);
 }
 
-.archive-list-head {
+.archive-list-head,
+.archive-item,
+.archive-row,
+.remote-arch-head,
+.remote-arch-row {
   display: grid;
-  grid-template-columns: 26px minmax(0, 1.8fr) minmax(0, 1fr) 48px 68px 268px;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+.archive-drawer { grid-column: 1 / -1; min-width: 0; }
+
+.archive-list-head {
   align-items: center;
   gap: var(--sp-3);
   padding: 9px var(--sp-4);
@@ -2326,8 +2340,6 @@ tr.archive-main-row td[data-label="File"] code {
 }
 
 .archive-row {
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1.8fr) minmax(0, 1fr) 48px 68px 268px;
   align-items: center;
   gap: var(--sp-3);
   padding: 10px var(--sp-4);
@@ -3005,14 +3017,13 @@ select.is-invalid {
 
 /* Remote Archives Grid */
 .remote-arch-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) 56px 76px 148px 90px auto;
+  column-gap: var(--sp-3);
 }
 
 .remote-arch-head,
 .remote-arch-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.8fr) 56px 76px 148px 90px auto;
   align-items: center;
   gap: var(--sp-3);
   padding: 10px var(--sp-4);
@@ -3074,15 +3085,15 @@ select.is-invalid {
 
 /* Intermediate Desktop (1024px window) */
 @media (max-width: 1120px) {
+  .archive-list { grid-template-columns: 38px minmax(0, 1.6fr) minmax(0, 0.85fr) 44px 64px auto; column-gap: var(--sp-2); }
   .archive-list-head,
   .archive-row {
-    grid-template-columns: 26px minmax(0, 1.6fr) minmax(0, 0.85fr) 44px 64px 252px;
     gap: var(--sp-2);
     padding: 10px var(--sp-3);
   }
+  .remote-arch-list { grid-template-columns: minmax(0, 1.6fr) 48px 68px 132px 84px auto; column-gap: var(--sp-2); }
   .remote-arch-head,
   .remote-arch-row {
-    grid-template-columns: minmax(0, 1.6fr) 48px 68px 132px 84px auto;
     gap: var(--sp-2);
     padding: 10px var(--sp-3);
   }
@@ -3120,22 +3131,21 @@ select.is-invalid {
   .sess-meta {
     grid-template-columns: 72px 64px 128px 60px;
   }
+  .archive-list { grid-template-columns: 40px minmax(0, 1.5fr) minmax(0, 1fr) 56px 76px auto; column-gap: var(--sp-2); }
   .archive-list-head {
-    grid-template-columns: 28px minmax(0, 1.5fr) minmax(0, 1fr) 56px 76px 240px;
     gap: var(--sp-2);
     padding: 9px var(--sp-3);
   }
   .archive-row {
-    grid-template-columns: 28px minmax(0, 1.5fr) minmax(0, 1fr) 56px 76px 240px;
     gap: var(--sp-2);
     padding: 10px var(--sp-3);
   }
   .archive-explorer {
     grid-template-columns: 185px minmax(0, 1fr);
   }
+  .remote-arch-list { grid-template-columns: minmax(160px, 1.6fr) 56px 72px 140px 88px auto; column-gap: var(--sp-2); }
   .remote-arch-head,
   .remote-arch-row {
-    grid-template-columns: minmax(160px, 1.6fr) 56px 72px 140px 88px auto;
     gap: var(--sp-2);
     padding: 10px var(--sp-3);
   }
@@ -3242,6 +3252,9 @@ select.is-invalid {
   }
 
   /* Mobile Archive Rows & Drawer */
+  .archive-list,
+  .remote-arch-list,
+  .archive-item { display: block; }
   .archive-list-head { display: none; }
   .archive-row {
     grid-template-columns: 28px minmax(0, 1fr);
@@ -3580,6 +3593,9 @@ select.is-invalid {
 
 /* Long archive paths: show the file name, full path on hover */
 .path-tail { white-space: nowrap; }
+@media (max-width: 640px) {
+  .path-tail { white-space: normal; }
+}
 
 /* Version + update check in the sidebar foot */
 .build-line {

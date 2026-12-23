@@ -55,3 +55,19 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 		t.Fatalf("expected failed decryption output to be removed")
 	}
 }
+
+func TestEncryptDecryptAtChunkBoundaries(t *testing.T) {
+	for _, size := range []int{0, 1, encChunkSize - 1, encChunkSize, encChunkSize + 1, 2 * encChunkSize} {
+		payload := bytes.Repeat([]byte{7}, size)
+		var enc, dec bytes.Buffer
+		if err := encryptStream(bytes.NewReader(payload), &enc, "pass"); err != nil {
+			t.Fatal(err)
+		}
+		if err := decryptStream(&enc, &dec, "pass"); err != nil {
+			t.Fatalf("size %d: %v", size, err)
+		}
+		if !bytes.Equal(dec.Bytes(), payload) {
+			t.Fatalf("size %d: content differs", size)
+		}
+	}
+}

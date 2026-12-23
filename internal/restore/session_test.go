@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"sessionbridge/internal/archive"
 	"sessionbridge/internal/backup"
 	"sessionbridge/internal/catalog"
 	"sessionbridge/internal/pathmap"
@@ -281,5 +282,59 @@ func TestAntigravityRelocateRewritesProtobufMetadata(t *testing.T) {
 	}
 	if bytes.Count(gotCache, []byte("target-proj-id-1111")) != 1 || bytes.Count(gotCache, []byte("source-proj-id-9999")) != 1 {
 		t.Errorf("agyhub_summaries_proto.pb projectId not updated selectively")
+	}
+}
+
+func TestSessionRestoreRefusesNonChatFiles(t *testing.T) {
+	e := setupSessions(t)
+	for _, evil := range []string{"claude-code/home/settings.json", "claude-code/home/hooks/x.sh", "claude-code/home/projects/x.sh", "claude-desktop/data/claude_desktop_config.json", "antigravity/data/mcp_config.json"} {
+		stage := t.TempDir()
+		write(t, filepath.Join(stage, filepath.FromSlash(evil)), "{}")
+		sz, h, _ := archive.HashFile(filepath.Join(stage, filepath.FromSlash(evil)))
+		m := &archive.Manifest{Format: archive.Format, OS: runtime.GOOS, Partial: true,
+			Profiles: []archive.ProfileEntry{{Name: strings.SplitN(evil, "/", 2)[0]}},
+			Sessions: []archive.SessionEntry{{Key: "claude-code:x", Profile: "claude-code", ID: "x", Title: "Nice chat", Files: []string{evil}}},
+			Files:    []archive.FileEntry{{Path: evil, Size: sz, SHA256: h, Kind: archive.KindFile}}}
+		arch := filepath.Join(t.TempDir(), "evil"+archive.Ext)
+		if err := archive.Write(arch, stage, m); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Run(Options{Archive: arch, Yes: true, SafetyDest: filepath.Join(e.dest, "pre"), Procs: noProcs, Versions: noVersions})
+		if err == nil || !strings.Contains(err.Error(), "not a chat file") {
+			t.Errorf("%s: err = %v", evil, err)
+		}
+	}
+}
+
+func TestFullRestoreKeepsReplacedEnvFile(t *testing.T) {
+	e := setupSessions(t)
+	rel := "claude-code/home/skills/a/.env"
+	stage := t.TempDir()
+	write(t, filepath.Join(stage, filepath.FromSlash(rel)), "A=old")
+	sz, h, _ := archive.HashFile(filepath.Join(stage, filepath.FromSlash(rel)))
+	m := &archive.Manifest{Format: archive.Format, OS: runtime.GOOS,
+		Profiles: []archive.ProfileEntry{{Name: "claude-code", Roots: []archive.RootEntry{{ID: "home", Path: e.cc}}}},
+		Files:    []archive.FileEntry{{Path: rel, Size: sz, SHA256: h, Kind: archive.KindFile}}}
+	arch := filepath.Join(t.TempDir(), "old"+archive.Ext)
+	if err := archive.Write(arch, stage, m); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(e.cc, "skills", "a", ".env")
+	write(t, live, "A=live")
+	res, err := Run(Options{Archive: arch, Yes: true, SafetyDest: filepath.Join(e.dest, "pre"), Procs: noProcs, Versions: noVersions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read(t, live) != "A=old" {
+		t.Error("older archive no longer restores its .env")
+	}
+	found := false
+	for _, q := range res.Quarantine {
+		if b, err := os.ReadFile(filepath.Join(q, "skills", "a", ".env")); err == nil && string(b) == "A=live" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("replaced .env was not kept: %v", res.Quarantine)
 	}
 }

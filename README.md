@@ -8,13 +8,13 @@ These apps keep conversations in local folders. Reinstall the OS, switch to the 
 
 - Never silently overwrites a newer or longer conversation.
 - Restore never deletes: replaced files are moved aside and can be undone.
-- Logins, tokens and API keys are never stored in archives.
+- Known login files, `.env` files, and recognizable tokens and API keys in app settings are left out of archives.
 
 ## Features
 
 - **Desktop app** with a one-button Home screen (status, *Sync now*, automatic sync) and an Advanced area for backup, restore, history/undo and settings.
 - **Terminal UI** (Bubble Tea) and a full **CLI** for scripting.
-- **Sync through your own server** over SFTP, with optional encryption (Argon2id + ChaCha20-Poly1305).
+- **Sync through your own server** over SFTP, with encryption recommended at setup (Argon2id + ChaCha20-Poly1305).
 - **Cross-OS restore**: project paths inside conversations are rewritten to the matching folder on the other OS.
 - **Automatic sync** every 30 minutes (systemd timer / Task Scheduler) that asks in a desktop popup before uploading.
 - **In-app updates** from GitHub `main` and one-click relaunch.
@@ -31,7 +31,7 @@ Ordinary claude.ai chats live on Anthropic's servers and are not touched.
 
 ## Stack
 
-- **Go 1.27**, single static binary, no C compiler (`modernc.org/sqlite`)
+- **Go 1.27.5+**, single static binary, no C compiler (`modernc.org/sqlite`)
 - Desktop UI: embedded HTTP server + vanilla HTML/CSS/JS in a Chromium app window
 - Terminal UI: Bubble Tea / Lip Gloss
 - Archives: `tar.zst` with a SHA-256 manifest
@@ -39,7 +39,7 @@ Ordinary claude.ai chats live on Anthropic's servers and are not touched.
 
 ## Install
 
-Requires [Go](https://go.dev/dl/) 1.27+ and Git.
+Requires [Go](https://go.dev/dl/) 1.27.5+ and Git.
 
 ```sh
 git clone https://github.com/dew97-tech/SessionBridge.git
@@ -56,7 +56,7 @@ sessionbridge            # desktop app (default)
 sessionbridge --tui      # terminal UI
 ```
 
-First launch walks you through connecting your server (address, username, password). After that, **Sync now** uploads your changed chats and brings in newer ones from your other computers.
+First launch walks you through connecting your server (address, username, password) and choosing a backup passphrase. Use the same passphrase on every computer. After that, **Sync now** uploads your changed chats and brings in newer ones from your other computers.
 
 ### CLI
 
@@ -64,7 +64,8 @@ First launch walks you through connecting your server (address, username, passwo
 |---|---|
 | `sync [--yes] [--confirm] [--push-only\|--pull-only]` | Sync with your server (dry run without `--yes`) |
 | `backup [--profile a,b \| --session k1,k2] [--upload]` | Create an archive |
-| `restore ARCHIVE [--session k1,k2 --to FOLDER] [--yes]` | Restore (plan only without `--yes`) |
+| `restore ARCHIVE [--session k1,k2 --to FOLDER] [--yes]` | Restore (plan only without `--yes`). `remote:NAME` restores from your server. |
+| `remote test \| ls \| push ARCHIVE \| pull NAME` | Work with your server directly |
 | `rollback [JOURNAL] [--yes]` | Undo a restore |
 | `sessions` · `list` · `verify ARCHIVE` · `history` | Inspect sessions, archives and past runs |
 | `autosync status \| install [--every 30m] \| uninstall` | Manage automatic sync |
@@ -86,7 +87,7 @@ Run `sessionbridge --help` for every flag.
   "on_conflict": "smart",
   "overrides": { "claude-desktop.data": "/custom/path" },
   "pathmap": [{ "windows": "D:\\Work", "linux": "/home/me/work" }],
-  "remote": { "host": "203.0.113.10", "port": 22, "user": "deploy", "remote_dir": "sessionbridge-backups", "encrypt": false, "keep_last": 15 }
+  "remote": { "host": "203.0.113.10", "port": 22, "user": "deploy", "remote_dir": "sessionbridge-backups", "encrypt": true, "keep_last": 15 }
 }
 ```
 
@@ -96,6 +97,7 @@ Run `sessionbridge --help` for every flag.
 | `on_conflict` | `smart` (default), `keep-newer`, `keep-richer`, `skip-existing`, `prefer-archive` |
 | `overrides` | Custom app folder, as `"<profile>.<root>"` |
 | `pathmap` | Matching folders between Windows and Linux, used for cross-OS restore |
+| `remote.encrypt` | Encrypt uploads with the passphrase in `secrets.json`. While on, unencrypted server backups are skipped by sync and need `--allow-plain` or a confirmation to open. |
 | `remote.keep_last` | Server retention. An older archive is only removed when every chat in it has a newer copy elsewhere. |
 
 ## Safety model
@@ -105,13 +107,16 @@ Run `sessionbridge --help` for every flag.
 - Every file is checksum-verified before it is placed; replaced files go to `.sessionbridge-prerestore-<time>/`.
 - Each restore writes an undo journal (`sessionbridge rollback`).
 - Sync skips apps that are open and uploads only changed chats.
+- Restoring selected chats writes chat files only; an archive that lists anything else is refused.
+- Archives are readable only by your user account. With encryption on, chat titles and paths are unreadable on the server too.
+- A server whose SSH key changes is refused until you remove its line from `known_hosts`.
 
 ## Updating
 
 **Check for updates** in the app (or `sessionbridge update`) compares your build with GitHub `main`:
 
-- **Git clone:** refuses if the clone is not on `main`, has local changes, or is not the official repository; otherwise pulls and rebuilds.
-- **No clone:** downloads the matching binary from the rolling `latest` release and verifies its checksum. `.github/workflows/release.yml` rebuilds it on every push to `main`.
+- **Git clone:** refuses if the clone is not on `main`, has local changes, or is not the official repository; otherwise pulls and rebuilds. Only the clone the app was built from (or sits inside) is used, never the folder you start it in.
+- **No clone:** downloads the matching binary from the rolling `latest` release and verifies its checksum. Releases are not signed. `.github/workflows/release.yml` rebuilds it on every push to `main`.
 
 ## Development
 

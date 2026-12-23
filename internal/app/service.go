@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -224,7 +226,11 @@ func (s *Service) ConfigPath() string { return s.cfgPath }
 func (s *Service) Config() config.Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cfg
+	cfg := s.cfg
+	cfg.Overrides = maps.Clone(cfg.Overrides)
+	cfg.Presets = maps.Clone(cfg.Presets)
+	cfg.PathMap = slices.Clone(cfg.PathMap)
+	return cfg
 }
 
 // SaveConfig persists updated configuration atomically.
@@ -276,7 +282,9 @@ func (s *Service) UpdateSecrets(remotePass, keyPass, archPass *string) error {
 func (s *Service) State() config.State {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.state
+	st := s.state
+	st.VerifiedArchives = maps.Clone(st.VerifiedArchives)
+	return st
 }
 
 // OSInfo returns detected OS metadata.
@@ -1046,10 +1054,13 @@ func (s *Service) RemoteUpload(ctx context.Context, localPath string, prog progr
 }
 
 // RemoteDownload downloads, decrypts, and verifies a remote archive into local cache.
-func (s *Service) RemoteDownload(ctx context.Context, remoteName string, prog progress.Func) (string, error) {
+func (s *Service) RemoteDownload(ctx context.Context, remoteName string, allowPlain bool, prog progress.Func) (string, error) {
 	c, err := s.remoteClient()
 	if err != nil {
 		return "", err
+	}
+	if s.Config().Remote.Encrypt && !allowPlain && !strings.HasSuffix(remoteName, remote.EncryptedExt) {
+		return "", remote.ErrPlainArchive
 	}
 	cacheDir := filepath.Join(filepath.Dir(s.cfgPath), "remote-cache")
 	start := time.Now()

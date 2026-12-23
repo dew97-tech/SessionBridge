@@ -92,3 +92,23 @@ func TestSafeRel(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestArchiveFilesAreOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX modes")
+	}
+	stage := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stage, "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sz, h, _ := HashFile(filepath.Join(stage, "f"))
+	out := filepath.Join(t.TempDir(), "new", "a"+Ext)
+	if err := Write(out, stage, &Manifest{Format: Format, Files: []FileEntry{{Path: "f", Size: sz, SHA256: h}}}); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{out: 0o600, SidecarPath(out): 0o600, filepath.Dir(out): 0o700} {
+		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s: %v %v", p, st.Mode(), err)
+		}
+	}
+}

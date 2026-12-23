@@ -6,6 +6,7 @@ package profile
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -59,6 +60,15 @@ var Sensitive = map[string]bool{
 
 // SecretKeyRegex flags JSON keys / KV keys whose string values must not leave the machine.
 const SecretKeyRegex = `(?i)(token|secret|passw(or)?d|api[_-]?key|oauth|credential|private[_-]?key|bearer|cookie|authorization)`
+
+func IsEnvFile(rel string) bool {
+	b := strings.ToLower(path.Base(rel))
+	switch b {
+	case ".env.example", ".env.sample", ".env.template":
+		return false
+	}
+	return b == ".env" || strings.HasPrefix(b, ".env.") || strings.HasSuffix(b, ".env")
+}
 
 func home() string {
 	h, _ := os.UserHomeDir()
@@ -208,7 +218,7 @@ func Resolve(p Profile, r Root, overrides map[string]string) string {
 
 // Selected reports whether rel (slash path inside the root) belongs in a backup.
 func (r Root) Selected(rel string, optional bool) bool {
-	if Sensitive[filepath.Base(rel)] || match.Any(GlobalExclude, rel) || match.Any(r.Exclude, rel) {
+	if Sensitive[filepath.Base(rel)] || IsEnvFile(rel) || match.Any(GlobalExclude, rel) || match.Any(r.Exclude, rel) {
 		return false
 	}
 	return match.Any(r.Include, rel) || (optional && match.Any(r.Optional, rel))

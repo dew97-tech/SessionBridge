@@ -32,21 +32,6 @@ func EncryptFile(srcPath, dstPath, passphrase string) error {
 	}
 	defer in.Close()
 
-	var salt [encSaltLen]byte
-	if _, err := rand.Read(salt[:]); err != nil {
-		return err
-	}
-	var baseNonce [encNonceLen]byte
-	if _, err := rand.Read(baseNonce[:]); err != nil {
-		return err
-	}
-
-	key := argon2.IDKey([]byte(passphrase), salt[:], 2, 64*1024, 4, chacha20poly1305.KeySize)
-	aead, err := chacha20poly1305.New(key)
-	if err != nil {
-		return err
-	}
-
 	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -59,6 +44,30 @@ func EncryptFile(srcPath, dstPath, passphrase string) error {
 		}
 	}()
 
+	if err := encryptStream(in, out, passphrase); err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func encryptStream(in io.Reader, out io.Writer, passphrase string) error {
+	var salt [encSaltLen]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return err
+	}
+	var baseNonce [encNonceLen]byte
+	if _, err := rand.Read(baseNonce[:]); err != nil {
+		return err
+	}
+	key := argon2.IDKey([]byte(passphrase), salt[:], 2, 64*1024, 4, chacha20poly1305.KeySize)
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return err
+	}
 	if _, err := out.Write([]byte(encMagic)); err != nil {
 		return err
 	}
@@ -80,23 +89,17 @@ func EncryptFile(srcPath, dstPath, passphrase string) error {
 			counter++
 		}
 		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
-			if n == 0 && counter == 0 {
-				// Empty file: emit one final zero-length chunk so decryption validates EOF properly.
+			if n == 0 {
 				if err := writeChunk(out, aead, baseNonce[:], counter, nil, true); err != nil {
 					return err
 				}
 			}
-			break
+			return nil
 		}
 		if rerr != nil {
 			return rerr
 		}
 	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	ok = true
-	return nil
 }
 
 // DecryptFile decrypts srcPath (written by EncryptFile) into dstPath.
@@ -110,6 +113,29 @@ func DecryptFile(srcPath, dstPath, passphrase string) error {
 	}
 	defer in.Close()
 
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = out.Close()
+			_ = os.Remove(dstPath)
+		}
+	}()
+
+	if err := decryptStream(in, out, passphrase); err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func decryptStream(in io.Reader, out io.Writer, passphrase string) error {
 	hdr := make([]byte, len(encMagic)+encSaltLen+encNonceLen)
 	if _, err := io.ReadFull(in, hdr); err != nil {
 		return fmt.Errorf("read encrypted header: %w", err)
@@ -125,18 +151,6 @@ func DecryptFile(srcPath, dstPath, passphrase string) error {
 	if err != nil {
 		return err
 	}
-
-	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			_ = out.Close()
-			_ = os.Remove(dstPath)
-		}
-	}()
 
 	var counter uint64
 	var lenBuf [5]byte // 4-byte ciphertext len + 1-byte final flag
@@ -174,14 +188,9 @@ func DecryptFile(srcPath, dstPath, passphrase string) error {
 			if n > 0 || (rerr != nil && rerr != io.EOF) {
 				return errors.New("unexpected trailing data after final encrypted chunk")
 			}
-			break
+			return nil
 		}
 	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	ok = true
-	return nil
 }
 
 func writeChunk(out io.Writer, aead cipher.AEAD, baseNonce []byte, counter uint64, pt []byte, final bool) error {

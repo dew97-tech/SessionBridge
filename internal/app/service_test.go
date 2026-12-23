@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"sessionbridge/internal/config"
 )
 
 func TestServiceConfigSecretsAndBrowse(t *testing.T) {
@@ -43,5 +46,18 @@ func TestServiceConfigSecretsAndBrowse(t *testing.T) {
 	// Preset error on missing preset.
 	if _, err := svc.RunPreset(context.Background(), "missing", nil); err == nil {
 		t.Fatal("expected unknown preset error")
+	}
+}
+
+func TestStateAndConfigAreCopies(t *testing.T) {
+	svc, err := New(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.State().VerifiedArchives["x"] = time.Now()
+	svc.Config().Overrides["x"] = "y"
+	svc.Config().Presets["x"] = config.Preset{}
+	if len(svc.State().VerifiedArchives)+len(svc.Config().Overrides)+len(svc.Config().Presets) != 0 {
+		t.Fatal("callers share the service's maps")
 	}
 }

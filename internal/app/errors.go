@@ -42,16 +42,22 @@ func FriendlyError(err error) FriendlyErr {
 			Hint:    "The archive appears incomplete or corrupted. Nothing on your machine was modified. Re-copy or re-download the archive.",
 			Detail:  raw,
 		}
+	case strings.Contains(low, "ssh host key changed"):
+		return FriendlyErr{
+			Summary: "Your server's identity changed, so SessionBridge did not log in.",
+			Hint:    "If you rebuilt the server, remove its line from the known_hosts file in the SessionBridge config folder. If not, someone may be imitating it.",
+			Detail:  raw,
+		}
 	case strings.Contains(low, "ssh handshake") || strings.Contains(low, "unable to authenticate") || strings.Contains(low, "bad credentials"):
 		return FriendlyErr{
 			Summary: "Could not authenticate with your HostTier VPC.",
 			Hint:    "Double-check the IP, SSH port, username, and password/key in HostTier VPC settings.",
 			Detail:  raw,
 		}
-	case strings.Contains(low, "ssh host key changed"):
+	case strings.Contains(low, "this server backup is not encrypted"):
 		return FriendlyErr{
-			Summary: "HostTier VPC SSH host key changed.",
-			Hint:    "If you rebuilt your VPC server, remove the old entry from SessionBridge's known_hosts file.",
+			Summary: "This server backup is not encrypted, but encryption is turned on.",
+			Hint:    "Open it only if you made it yourself: confirm in the app, or add --allow-plain on the command line.",
 			Detail:  raw,
 		}
 	case strings.Contains(low, "wrong passphrase"):

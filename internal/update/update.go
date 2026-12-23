@@ -94,8 +94,8 @@ func FindSourceDir() string {
 	if exe, err := os.Executable(); err == nil {
 		starts = append(starts, filepath.Dir(exe))
 	}
-	if wd, err := os.Getwd(); err == nil {
-		starts = append(starts, wd)
+	if _, file, _, ok := runtime.Caller(0); ok && filepath.IsAbs(file) {
+		starts = append(starts, filepath.Dir(file))
 	}
 	for _, d := range starts {
 		for ; ; d = filepath.Dir(d) {
@@ -152,7 +152,7 @@ func checkGit(ctx context.Context, st *Status) error {
 		st.Blocked = "Git is not installed, so SessionBridge cannot update from its source folder."
 		return nil
 	}
-	// Only ever build code from the official repo, however the folder was found (exe dir, cwd, -X).
+	// Only ever build code from the official repo, however the folder was found (exe dir, build path, -X).
 	if origin, _ := git(ctx, st.Dir, "remote", "get-url", "origin"); !officialOrigin(origin) {
 		st.Blocked = fmt.Sprintf("The folder %s is not a copy of github.com/%s (its origin is %q), so SessionBridge will not build it.", st.Dir, repo, origin)
 		return nil

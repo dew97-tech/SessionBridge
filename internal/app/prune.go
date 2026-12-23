@@ -22,6 +22,7 @@ type CleanArchiveRequest struct {
 	RemoteName    string   `json:"remote_name,omitempty"`
 	RemoveKeys    []string `json:"remove_keys"`
 	ReplaceRemote bool     `json:"replace_remote"`
+	AllowPlain    bool     `json:"allow_plain,omitempty"`
 }
 
 // CleanArchiveResult summarizes a completed archive-cleaning operation.
@@ -70,7 +71,7 @@ func (s *Service) CleanArchive(ctx context.Context, req CleanArchiveRequest, pro
 		}
 	} else if strings.TrimSpace(req.RemoteName) != "" {
 		progress.Emit(prog, progress.Event{Stage: "Downloading", Label: req.RemoteName})
-		dlPath, derr := s.RemoteDownload(ctx, strings.TrimSpace(req.RemoteName), prog)
+		dlPath, derr := s.RemoteDownload(ctx, strings.TrimSpace(req.RemoteName), req.AllowPlain, prog)
 		if derr != nil {
 			return nil, derr
 		}

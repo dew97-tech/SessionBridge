@@ -44,6 +44,7 @@ type SyncSessionDiff struct {
 	Size          int64     `json:"size"`
 	TargetPath    string    `json:"target_path,omitempty"`
 	NeedsMap      bool      `json:"needs_map,omitempty"`
+	Unencrypted   bool      `json:"unencrypted,omitempty"`
 }
 
 // SyncStatus summarizes how local conversations compare against archives stored on HostTier VPC.
@@ -56,6 +57,7 @@ type SyncStatus struct {
 	LatencyMs      int64             `json:"latency_ms"`
 	CheckedAt      time.Time         `json:"checked_at"`
 	RemoteArchives int               `json:"remote_archives"`
+	LockedArchives int               `json:"locked_archives,omitempty"`
 	LatestArchive  string            `json:"latest_archive,omitempty"`
 	LatestBackupAt *time.Time        `json:"latest_backup_at,omitempty"`
 	BackedUpCount  int               `json:"backed_up_count"`
@@ -246,17 +248,25 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 	}
 
 	latestRemote := map[string]remoteLatest{}
+	latestUnencrypted := map[string]remoteLatest{}
 	for _, ra := range rems {
+		if ra.Locked {
+			st.LockedArchives++
+		}
 		if ra.Manifest == nil {
 			continue
+		}
+		latest := latestRemote
+		if cfg.Remote.Encrypt && !ra.Encrypted {
+			latest = latestUnencrypted
 		}
 		for _, se := range ra.Manifest.Sessions {
 			if catalog.ClassifyNoise(se.Profile, se.Title, se.Project, se.ProjectPath, -1, false) != "" {
 				continue
 			}
-			prev, ok := latestRemote[se.Key]
+			prev, ok := latest[se.Key]
 			if !ok || se.Updated.After(prev.entry.Updated) {
-				latestRemote[se.Key] = remoteLatest{
+				latest[se.Key] = remoteLatest{
 					entry:      se,
 					archive:    ra.Name,
 					sourceOS:   ra.Manifest.OS,
@@ -286,7 +296,7 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 	}
 
 	pullProfs := map[string]bool{}
-	for key, rl := range latestRemote {
+	addPull := func(key string, rl remoteLatest, unencrypted bool) {
 		loc, ok := localByKey[key]
 		if !ok || rl.entry.Updated.After(loc.Updated.Add(syncTimeSkew)) {
 			reason := "missing_locally"
@@ -312,9 +322,18 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 				Size:          rl.entry.Size,
 				TargetPath:    target,
 				NeedsMap:      needsMap,
+				Unencrypted:   unencrypted,
 			}
 			st.RemoteNewer = append(st.RemoteNewer, diff)
 			pullProfs[rl.entry.Profile] = true
+		}
+	}
+	for key, rl := range latestRemote {
+		addPull(key, rl, false)
+	}
+	for key, rl := range latestUnencrypted {
+		if enc, ok := latestRemote[key]; !ok || rl.entry.Updated.After(enc.entry.Updated.Add(syncTimeSkew)) {
+			addPull(key, rl, true)
 		}
 	}
 
@@ -365,7 +384,7 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 			sort.Strings(st.RunningApps)
 		}
 	}
-	st.InSync = len(st.RemoteNewer) == 0 && len(st.LocalNewer) == 0
+	st.InSync = len(st.RemoteNewer) == 0 && len(st.LocalNewer) == 0 && st.LockedArchives == 0
 	return st, nil
 }
 
@@ -396,6 +415,9 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 		return nil, errors.New("HostTier VPC is not configured")
 	}
 	res.StatusBefore = st
+	if st.LockedArchives > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%d server backup(s) could not be read: check the archive passphrase on this computer", st.LockedArchives))
+	}
 	if req.DryRun {
 		res.ElapsedMs = time.Since(start).Milliseconds()
 		return res, nil
@@ -411,7 +433,12 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 		for _, a := range st.RunningApps {
 			busy[a] = 0
 		}
+		unencrypted := 0
 		for _, d := range st.RemoteNewer {
+			if d.Unencrypted {
+				unencrypted++
+				continue
+			}
 			if _, ok := busy[d.Profile]; ok {
 				busy[d.Profile]++
 				continue
@@ -436,6 +463,9 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 				targetsByArch[d.ArchiveName][d.Key] = d.TargetPath
 			}
 		}
+		if unencrypted > 0 {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("skipped %d session(s) stored in unencrypted server backups: open those backups yourself to restore them, or turn on encryption on the computer that made them", unencrypted))
+		}
 		for _, a := range st.RunningApps {
 			if n := busy[a]; n > 0 {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("skipped pulling %d %s session(s) because it is running: close it and sync again", n, a))
@@ -443,7 +473,7 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 		}
 		for _, archName := range archOrder {
 			keys := byArch[archName]
-			localArch, derr := s.RemoteDownload(ctx, archName, prog)
+			localArch, derr := s.RemoteDownload(ctx, archName, false, prog)
 			if derr != nil {
 				return res, derr
 			}

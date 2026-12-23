@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,6 +146,28 @@ func TestSFTPUploadListDownloadAndDelete(t *testing.T) {
 
 	if _, err := c.Upload(ctx, archPath, nil); err != nil {
 		t.Fatal(err)
+	}
+
+	names, err := os.ReadDir(remoteSubdir)
+	if err != nil || len(names) != 2 {
+		t.Fatalf("server folder: %v %v", names, err)
+	}
+	for _, n := range names {
+		b, err := os.ReadFile(filepath.Join(remoteSubdir, n.Name()))
+		if err != nil || strings.Contains(string(b), "winbox") || strings.Contains(string(b), "hello.txt") {
+			t.Fatalf("%s is readable on the server (err=%v)", n.Name(), err)
+		}
+		if st, _ := n.Info(); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode %v", n.Name(), st.Mode())
+		}
+	}
+	wrong := *c
+	wrong.secrets.ArchivePassphrase = "other"
+	if l, err := wrong.List(ctx, t.TempDir()); err != nil || len(l) != 1 || !l[0].Locked || l[0].Manifest != nil {
+		t.Fatalf("wrong passphrase: %+v %v", l, err)
+	}
+	if _, err := c.Upload(ctx, archPath, nil); err != nil {
+		t.Fatalf("upload over an existing archive: %v", err)
 	}
 
 	cacheDir := t.TempDir()
@@ -309,5 +333,34 @@ func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
 	}, 1)
 	if strings.Join(got, ",") != "dup,win-old" {
 		t.Fatalf("prunable = %v", got)
+	}
+}
+
+func TestHostKeyRejectsOtherKeyTypes(t *testing.T) {
+	rk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, _ := ssh.NewPublicKey(&rk.PublicKey)
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	edKey, _ := ssh.NewPublicKey(pub)
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	for i := 0; i < 2; i++ {
+		if err := verifyOrRecordHostKey(kh, "h:22", edKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := verifyOrRecordHostKey(kh, "h:22", rsaKey); err == nil {
+		t.Fatal("a different key type was accepted for a known server")
+	}
+	if err := verifyOrRecordHostKey(kh, "other:22", rsaKey); err != nil {
+		t.Fatalf("new server refused: %v", err)
+	}
+	known, _ := readHostKeys(kh, "h:22")
+	if len(known) != 1 || hostKeyAlgorithms(known)[0] != ssh.KeyAlgoED25519 {
+		t.Fatalf("known type not asked for first: %v", known)
+	}
+	if err := verifyOrRecordHostKey(t.TempDir(), "h:22", edKey); err == nil {
+		t.Fatal("unreadable known_hosts was ignored")
 	}
 }
