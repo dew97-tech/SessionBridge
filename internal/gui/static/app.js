@@ -90,6 +90,73 @@ function prefersReducedMotion() {
   return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
 
+// ---- Motion helpers
+
+const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+// Slide one marker from the old choice to the new one in any switcher, and in the menu.
+// The choices may be re-rendered by the click, so only their positions are remembered.
+document.addEventListener('click', e => {
+  const group = e.target.closest('.seg-group, .nav-list');
+  if (!group || prefersReducedMotion()) return;
+  const box = () => {
+    const el = group.querySelector('.active');
+    return el && { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight };
+  };
+  const running = group.querySelector('.slide-pill');
+  let from = box();
+  if (running) {
+    const a = running.getBoundingClientRect();
+    const g = group.getBoundingClientRect();
+    from = { x: a.left - g.left, y: a.top - g.top, w: a.width, h: a.height };
+  }
+  requestAnimationFrame(() => {
+    const to = box();
+    if (!group.isConnected || !from || !to || (from.x === to.x && from.y === to.y)) return;
+    group.querySelector('.slide-pill')?.remove();
+    const pill = document.createElement('span');
+    pill.className = 'slide-pill';
+    group.prepend(pill);
+    group.classList.add('is-sliding');
+    const frame = b => ({ transform: `translate(${b.x}px, ${b.y}px)`, width: `${b.w}px`, height: `${b.h}px` });
+    pill.animate([frame(from), frame(to)], { duration: 250, easing: EASE_OUT, fill: 'forwards' }).finished.then(() => {
+      if (!pill.isConnected) return;
+      pill.remove();
+      group.classList.remove('is-sliding');
+    }).catch(() => {});
+  });
+}, true);
+
+// Open or close a project group. Clicking again midway carries on from the current height.
+function slideGroup(el, open) {
+  const from = el.classList.contains('hidden') ? 0 : el.getBoundingClientRect().height;
+  el.getAnimations().forEach(a => a.cancel());
+  if (prefersReducedMotion()) {
+    el.classList.toggle('hidden', !open);
+    return;
+  }
+  el.classList.remove('hidden');
+  const to = open ? el.scrollHeight : 0;
+  el.style.overflow = 'hidden';
+  const anim = el.animate([
+    { height: `${from}px`, opacity: open ? 0 : 1 },
+    { height: `${to}px`, opacity: open ? 1 : 0 },
+  ], { duration: open ? 250 : 180, easing: EASE_OUT });
+  anim.onfinish = () => {
+    el.style.overflow = '';
+    el.classList.toggle('hidden', !open);
+  };
+}
+
+const DONE_MARK = '<div class="done-mark" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path pathLength="1" d="M6 14.5l5.5 5.5L22 9"/></svg></div>';
+
+const COMPUTER_ICO = '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M5.5 13.5h5M8 11v2.5"/></svg>';
+
+function travelHTML(up, down) {
+  const lane = cls => `<div class="travel-lane${cls}"><i></i><i></i><i></i></div>`;
+  return `<div class="travel" aria-hidden="true"><div class="travel-bank">${COMPUTER_ICO}</div><div class="travel-deck">${up ? lane('') : ''}${down ? lane(' is-in') : ''}</div><div class="travel-bank">${ICO.cloud}</div></div>`;
+}
+
 function rafDebounce(fn) {
   let rafId = 0;
   return () => {
@@ -291,6 +358,9 @@ async function doSwitchTUI(persist) {
   await api('/api/ui/switch-tui', { method: 'POST', body: { persist } }).catch(() => {});
   showModal('Switching to Terminal UI', '<p>SessionBridge is opening the Terminal UI in your terminal. You may close this window.</p>', []);
 }
+
+// Home's entrance plays once per launch.
+setTimeout(() => document.getElementById('view-home').classList.remove('is-arriving'), 1000);
 
 async function bootstrap() {
   const data = await api('/api/bootstrap');
@@ -615,8 +685,6 @@ function showModal(title, html, buttons, opts = {}) {
 function closeModal() {
   const backdrop = document.getElementById('modalBackdrop');
   backdrop.classList.add('hidden');
-  const card = document.getElementById('modalCard');
-  card.classList.remove('modal-danger', 'modal-escalate', 'modal-wide');
   if (lastModalTrigger && lastModalTrigger.isConnected && typeof lastModalTrigger.focus === 'function') {
     lastModalTrigger.focus();
   }
@@ -650,8 +718,9 @@ document.addEventListener('keydown', e => {
   }
 });
 
-function runJobModal(title, endpoint, payload, onSuccess, onError) {
+function runJobModal(title, endpoint, payload, onSuccess, onError, figure = '') {
   showModal(title, `
+    ${figure}
     <div id="jobStage" class="muted">Starting…</div>
     <div class="progress-track"><div id="jobBar" class="progress-fill is-active"></div></div>
     <div id="jobDetail" class="muted mono num"></div>
@@ -699,7 +768,7 @@ function runJobModal(title, endpoint, payload, onSuccess, onError) {
       const barEl = document.getElementById('jobBar');
       if (barEl) barEl.classList.remove('is-active');
       showModal('Connection Interrupted', `
-        <div class="danger-banner">${ICO.danger}<div>Lost progress stream for background job. Check History &amp; Undo to verify status.</div></div>
+        <div class="danger-banner">${ICO.danger}<div>Lost progress stream for background job. Open History to see whether it finished.</div></div>
       `, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }]);
     };
   }).catch(err => {
@@ -1019,7 +1088,9 @@ function applyBackupSessions(sessions) {
   }
 
   if (state.backupOpen.size === 0 && state.backupSessions.length > 0) {
-    state.backupOpen.add(state.backupSessions[0]._groupLabel);
+    // Open the first project that is on screen: automated chats are hidden by default.
+    const first = state.backupSessions.find(s => !s.NoiseReason) || state.backupSessions[0];
+    state.backupOpen.add(first._groupLabel);
   }
   renderAppChips('backupAppChips', state.backupFilterApp, val => {
     state.backupFilterApp = val;
@@ -1326,14 +1397,14 @@ function toggleBackupGroup(gLabel) {
   const hdr = backupDom.groupRows.get(gLabel);
   const kidsEl = backupDom.groupKids.get(gLabel);
   if (!hdr || !kidsEl) return;
-  const nextOpen = kidsEl.classList.contains('hidden');
+  const nextOpen = hdr.getAttribute('aria-expanded') !== 'true';
   if (nextOpen) {
     state.backupOpen.add(gLabel);
     mountGroupKidsIfNeeded(gLabel, backupDom, state.backupSelected, true);
   } else {
     state.backupOpen.delete(gLabel);
   }
-  kidsEl.classList.toggle('hidden', !nextOpen);
+  slideGroup(kidsEl, nextOpen);
   hdr.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
   const chev = hdr.querySelector('.chev');
   if (chev) chev.classList.toggle('open', nextOpen);
@@ -1552,6 +1623,7 @@ function showBackupResult(sum) {
     ? `<div class="ok-banner">${ICO.ok}<div><strong>Backed up &amp; uploaded to your server</strong><br><code>${esc(sum.remote_uploaded)}</code></div></div>`
     : '';
   showModal('Backup complete', `
+    ${DONE_MARK}
     ${vpcBanner}
     <div class="summary-strip">
       <div class="stat-pair"><strong>${sum.sessions_count}</strong><span class="muted">sessions</span></div>
@@ -1586,6 +1658,8 @@ const RESTORE_STEP_ORDER = ['restoreStepArchive', 'restoreStepSessions', 'restor
 
 function showRestoreStep(step) {
   const activeIdx = RESTORE_STEP_ORDER.indexOf(step);
+  const lastIdx = RESTORE_STEP_ORDER.findIndex(id => !document.getElementById(id).classList.contains('hidden'));
+  document.getElementById(step).classList.toggle('is-back', activeIdx < lastIdx);
   RESTORE_STEP_ORDER.forEach(id => {
     document.getElementById(id).classList.toggle('hidden', id !== step);
   });
@@ -2417,14 +2491,14 @@ function toggleRestoreGroup(gLabel) {
   const hdr = restoreDom.groupRows.get(gLabel);
   const kidsEl = restoreDom.groupKids.get(gLabel);
   if (!hdr || !kidsEl) return;
-  const nextOpen = kidsEl.classList.contains('hidden');
+  const nextOpen = hdr.getAttribute('aria-expanded') !== 'true';
   if (nextOpen) {
     state.restoreOpen.add(gLabel);
     mountGroupKidsIfNeeded(gLabel, restoreDom, state.restoreSelected, false);
   } else {
     state.restoreOpen.delete(gLabel);
   }
-  kidsEl.classList.toggle('hidden', !nextOpen);
+  slideGroup(kidsEl, nextOpen);
   hdr.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
   const chev = hdr.querySelector('.chev');
   if (chev) chev.classList.toggle('open', nextOpen);
@@ -2837,6 +2911,7 @@ document.getElementById('applyRestoreBtn').onclick = () => {
   };
   runJobModal('Restoring chats', '/api/restore/apply', payload, sum => {
     showModal('Restore complete', `
+      ${DONE_MARK}
       <div class="summary-strip">
         <div class="stat-pair"><strong>+${sum.added}</strong><span class="muted">added</span></div>
         <div class="stat-pair"><strong>${sum.updated}</strong><span class="muted">updated</span></div>
@@ -3185,7 +3260,7 @@ async function loadHistory() {
         { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
         { label: 'Undo restore', cls: 'btn-primary', onClick: () => {
           runJobModal('Undoing restore', '/api/rollback', { journal: btn.dataset.j, yes: true }, r => {
-            showModal('Restore undone', `<p>Reversed ${r.moves_undone} move(s) and restored ${r.dbs_restored} database snapshot(s).</p>`, [{ label: 'OK', cls: 'btn-primary', onClick: () => { closeModal(); loadHistory(); } }]);
+            showModal('Restore undone', `${DONE_MARK}<p>Reversed ${r.moves_undone} move(s) and restored ${r.dbs_restored} database snapshot(s).</p>`, [{ label: 'OK', cls: 'btn-primary', onClick: () => { closeModal(); loadHistory(); } }]);
           });
         } },
       ]);
@@ -3578,7 +3653,14 @@ function homeSet(kind, headline, detail, action, actionLabel, { up = 0, down = 0
   const known = kind === 'synced' || kind === 'moving';
   const lane = (id, n, moving, idle) => {
     document.getElementById(id).classList.toggle('is-moving', n > 0);
-    document.getElementById(id + 'Count').textContent = n > 0 ? n : '';
+    const count = document.getElementById(id + 'Count');
+    const text = n > 0 ? String(n) : '';
+    if (count.textContent !== text) {
+      count.textContent = text;
+      count.classList.remove('is-new');
+      void count.offsetWidth;
+      count.classList.add('is-new');
+    }
     document.getElementById(id + 'Label').textContent = n > 0 ? moving : (known ? idle : '');
   };
   lane('laneUp', up, 'to upload', 'Nothing to upload');
@@ -3702,10 +3784,14 @@ function renderHome() {
 
 async function homeSync() {
   let st;
+  const btn = document.getElementById('homeActionBtn');
+  btn.disabled = true;
+  setBtnLabel(btn, 'Checking…');
   try {
     st = await api('/api/sync/status');
     latestSyncStatus = st;
   } catch (err) {
+    renderHome();
     notify(err.message, 'err');
     return;
   }
@@ -3736,9 +3822,9 @@ async function homeSync() {
         const warn = (res.warnings && res.warnings.length)
           ? `<details class="home-details"><summary>${plural(res.warnings.length, 'note', 'notes')}</summary><p class="muted">${res.warnings.map(esc).join('<br>')}</p></details>`
           : '';
-        showModal('Sync finished', `<p>${done.length ? 'SessionBridge ' + esc(done.join(' and ')) + '.' : 'Nothing needed to change.'}</p>${warn}`,
+        showModal('Sync finished', `${DONE_MARK}<p>${done.length ? 'SessionBridge ' + esc(done.join(' and ')) + '.' : 'Nothing needed to change.'}</p>${warn}`,
           [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
-      });
+      }, null, travelHTML(up.length, bringIn.length));
     } },
   ]);
 }

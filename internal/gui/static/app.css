@@ -1150,12 +1150,6 @@ table.tbl tbody tr:hover td {
   justify-content: center;
   padding: calc(var(--sp-4) + env(safe-area-inset-top)) calc(var(--sp-4) + env(safe-area-inset-right)) calc(var(--sp-4) + env(safe-area-inset-bottom)) calc(var(--sp-4) + env(safe-area-inset-left));
   z-index: 50;
-  animation: backdrop-in var(--dur-quick) var(--ease-out);
-}
-
-@keyframes backdrop-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 
 .modal {
@@ -1169,12 +1163,6 @@ table.tbl tbody tr:hover td {
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow);
-  animation: modal-in var(--dur-fast) var(--ease-out);
-}
-
-@keyframes modal-in {
-  from { opacity: 0; transform: scale(0.98); }
-  to { opacity: 1; transform: scale(1); }
 }
 
 .modal.modal-wide {
@@ -2888,11 +2876,6 @@ input.switch:disabled {
   box-shadow: var(--popover-shadow);
   z-index: 40;
   transform-origin: bottom left;
-  animation: pop-in var(--dur-fast) var(--ease-out);
-}
-@keyframes pop-in {
-  from { opacity: 0; transform: scale(0.97); }
-  to { opacity: 1; transform: scale(1); }
 }
 .proc-pop-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); margin-bottom: var(--sp-2); }
 .proc-pop-list { list-style: none; margin: 0 0 var(--sp-3); padding: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
@@ -3045,7 +3028,6 @@ input.switch:disabled {
 .step-item.done { color: var(--text); }
 .step-item.done .step-num { border-color: var(--accent); color: var(--accent-fg); }
 .step-sep { flex: 1; height: 2px; min-width: 12px; background: var(--border); }
-.step-item.done + .step-sep { background: var(--accent); }
 
 /* Row delete: quiet until you reach for it */
 .btn-del-row {
@@ -3082,6 +3064,84 @@ input.switch:disabled {
 .sess-note { flex-shrink: 0; font-size: var(--fs-xs); color: var(--muted); }
 
 .step-nav { display: flex; align-items: center; gap: var(--sp-2) var(--sp-3); flex-wrap: wrap; min-width: 0; }
+
+/* ---- Motion. Transitions wherever a person can reverse the action, keyframes only for
+   things that play once. Everything here is switched off by the reduced-motion block. ---- */
+
+/* Home arrives once, in reading order; app.js drops the class when it is done */
+@keyframes rise {
+  from { opacity: 0; transform: translateY(12px); filter: blur(4px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+.is-arriving > * { animation: rise var(--dur-slow) var(--ease-out) backwards; }
+.is-arriving > :nth-child(2) { animation-delay: 80ms; }
+.is-arriving > :nth-child(3) { animation-delay: 160ms; }
+.is-arriving > :nth-child(4) { animation-delay: 220ms; }
+.is-arriving > :nth-child(5) { animation-delay: 280ms; }
+.lane-in .lane-line::before { transition-delay: 90ms; }
+
+/* A count that changed settles into place */
+@keyframes count-in {
+  from { opacity: 0; transform: translateY(0.5em) scale(0.8); filter: blur(2px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+.lane-count { display: inline-block; }
+.lane-count.is-new { animation: count-in var(--dur-slow) cubic-bezier(0.34, 1.36, 0.64, 1); }
+
+/* Pages change often, so they only fade and lift a little */
+@keyframes view-in { from { opacity: 0; transform: translateY(6px); } }
+.view.active:not(#view-home) { animation: view-in 180ms var(--ease-out); }
+
+/* Restore steps move the way you are going */
+@keyframes step-in { from { opacity: 0; transform: translateX(var(--from, 16px)); } }
+.restore-step:not(.hidden) { animation: step-in var(--dur-fast) var(--ease-out); }
+.restore-step.is-back { --from: -16px; }
+.step-num, .step-item { transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.step-sep { position: relative; }
+.step-sep::after { content: ""; position: absolute; inset: 0; background: var(--accent); transform: scaleX(0); transform-origin: left; transition: transform var(--dur-slow) var(--ease-out); }
+.step-item.done + .step-sep::after { transform: scaleX(1); }
+
+/* One marker slides between the choices of a switcher or the menu */
+.seg-group, .nav-list { position: relative; }
+.seg-btn, .nav-item { position: relative; z-index: 1; }
+.slide-pill { position: absolute; top: 0; left: 0; border-radius: 5px; background: var(--surface); pointer-events: none; }
+.nav-list > .slide-pill { border-radius: var(--radius-md); background: var(--surface-2); }
+.is-sliding .active { background: transparent !important; transition: none; }
+
+/* Dialogs and the running-apps panel: open 250ms, close 150ms, and can turn around midway */
+.modal-backdrop, .proc-popover {
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out), display var(--dur-fast) allow-discrete;
+}
+.modal-backdrop.hidden, .proc-popover.hidden { opacity: 0; pointer-events: none; transition-duration: var(--dur-quick); }
+.proc-popover.hidden { transform: scale(0.97); }
+.modal { transition: transform var(--dur-fast) var(--ease-out); }
+.modal-backdrop.hidden .modal { transform: scale(0.98); transition-duration: var(--dur-quick); }
+@starting-style {
+  .modal-backdrop:not(.hidden) { opacity: 0; }
+  .modal-backdrop:not(.hidden) .modal { transform: scale(0.98); }
+  .proc-popover:not(.hidden) { opacity: 0; transform: scale(0.97); }
+}
+
+/* While a sync runs: chats travel between the two banks */
+.travel { display: grid; grid-template-columns: 56px 1fr 56px; align-items: center; margin-bottom: var(--sp-4); }
+.travel-bank { display: grid; place-items: center; height: 56px; border-radius: var(--radius-md); background: var(--surface-2); color: var(--muted); }
+.travel-bank .ico { width: 22px; height: 22px; }
+.travel-deck { display: grid; gap: 14px; overflow: hidden; padding: var(--sp-1) 0; }
+.travel-lane { position: relative; height: 8px; }
+.travel-lane::before { content: ""; position: absolute; inset: 3px 0; background: var(--border); }
+.travel-lane i { position: absolute; inset: 0; animation: travel 1.6s linear infinite; }
+.travel-lane i::after { content: ""; position: absolute; left: -12px; width: 12px; height: 8px; border-radius: 2px; background: var(--accent); }
+.travel-lane i:nth-child(2) { animation-delay: -0.53s; }
+.travel-lane i:nth-child(3) { animation-delay: -1.06s; }
+.travel-lane.is-in i { animation-direction: reverse; }
+@keyframes travel { from { transform: translateX(0); } to { transform: translateX(calc(100% + 12px)); } }
+
+/* Done: the check turns upright while its stroke draws */
+.done-mark { display: grid; place-items: center; width: 56px; height: 56px; margin-bottom: var(--sp-4); border-radius: 50%; background: var(--ok-bg); color: var(--ok-fg); animation: done-in 500ms cubic-bezier(0.34, 1.35, 0.64, 1); }
+.done-mark svg { width: 28px; height: 28px; }
+.done-mark path { stroke-dasharray: 1; animation: done-draw 500ms var(--ease-out) 120ms backwards; }
+@keyframes done-in { from { opacity: 0; transform: translateY(20px) rotate(40deg) scale(0.8); filter: blur(6px); } }
+@keyframes done-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 
 @media (max-width: 1120px) {
   .archive-list {
@@ -3568,6 +3628,13 @@ input.switch:disabled {
   .nav-item { justify-content: center; }
   .home-auto { flex-wrap: wrap; }
   .step-item:not(.active) { font-size: 0; gap: 0; }
+  /* On a phone a dialog is a sheet that comes up from the bottom edge */
+  .modal-backdrop { align-items: flex-end; padding: 48px 0 0; }
+  .modal { max-width: none; border-width: 1px 0 0; border-radius: 20px 20px 0 0; padding-bottom: env(safe-area-inset-bottom); transition: transform 350ms cubic-bezier(0.32, 0.72, 0, 1); }
+  .modal-backdrop { transition-duration: 350ms; }
+  .modal-backdrop.hidden, .modal-backdrop.hidden .modal { transition-duration: var(--dur-fast); }
+  .modal-backdrop.hidden .modal { transform: translateY(100%); }
+  .travel { grid-template-columns: 48px 1fr 48px; }
   .group-title { flex-direction: column; align-items: flex-start; gap: 0; }
   .group-title .proj-name { max-width: 100%; }
   .group-row { min-height: 56px; }
@@ -3581,4 +3648,10 @@ input.switch:disabled {
 
 @media (forced-colors: active) {
   .lane-line, .lane-line::before, .step-sep { background: CanvasText; forced-color-adjust: none; }
+}
+
+@media (max-width: 640px) {
+  @starting-style {
+    .modal-backdrop:not(.hidden) .modal { transform: translateY(100%); }
+  }
 }
