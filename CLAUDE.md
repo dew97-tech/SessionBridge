@@ -52,6 +52,11 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 - The IDE's index is `%APPDATA%\Antigravity IDE\User\globalStorage\state.vscdb` (nested protobuf): backup and restore only, no merge.
 - Quitting Antigravity from the tray can leave an orphaned `sidecar_sdk` process. Restore correctly refuses while it runs; the user ends it manually.
 
+## Desktop UI design
+
+- Read `.interface-design/system.md` before changing `internal/gui/static`. Element ids in `index.html` are the contract with `app.js`.
+- Third-party design skills live in `.claude/skills/`; sources and licences are in `.claude/skills-licenses/`.
+
 ## Open / unverified
 
 - Nothing has run on Omarchy yet: Linux paths, process detection, the TUI in a real Omarchy terminal. Run `phase0/PHASE0.md` Q1–Q3, Q5 there.

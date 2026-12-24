@@ -12,7 +12,7 @@ These apps keep conversations in local folders. Reinstall the OS, switch to the 
 
 ## Features
 
-- **Desktop app** with a one-button Home screen (status, *Sync now*, automatic sync) and an Advanced area for backup, restore, history/undo and settings.
+- **Desktop app** whose Home screen shows which chats need to move between this computer and your server, with one *Sync now* button. Backup, restore, history/undo and settings each have their own page. Light, dark, or matching your system.
 - **Terminal UI** (Bubble Tea) and a full **CLI** for scripting.
 - **Sync through your own server** over SFTP, with encryption recommended at setup (Argon2id + ChaCha20-Poly1305).
 - **Cross-OS restore**: project paths inside conversations are rewritten to the matching folder on the other OS.

@@ -1,0 +1,11 @@
+# SessionBridge Desktop UI: design system
+
+Direction: **Crossing**. The app moves chats between two banks (this computer, your server). Calm stone surfaces; one colour of bridge paint.
+
+- **Signature:** the crossing on Home (`.crossing`, `data-state`: checking, unset, offline, synced, moving). The same painted line returns in the restore steps, progress bars and empty states.
+- **Colour:** `--accent` is only for the crossing lines, the one primary action per view, and "on" controls. App names use a glyph and text, never their own colour. Danger is crimson, kept well away from the accent hue. Tokens use `light-dark()`; `html[data-theme]` is `system`, `light` or `dark`.
+- **Depth:** surface shifts (`--bg`, `--surface`, `--surface-2`), no card borders. Shadows only on things that float (popover, dialog, sticky action bar).
+- **Type:** Schibsted Grotesk; IBM Plex Mono for paths and file names only. 12, 13, 14, 16, 20, 26, 34px. Its tabular commas are wide, so `tabular-nums` goes on counts, not on dates.
+- **Spacing:** 4px steps. Controls 34px high, 44px on touch. Radius 6, 8, 12; dialogs 16.
+- **Motion:** 150ms for colour and press (scale 0.96), 250ms for popovers and dialogs, 400ms for the crossing lines. View changes do not animate.
+- **Words:** sentence case. "Chat" and "backup", not "session" and "archive". Say what happens next.
