@@ -15,6 +15,7 @@ These apps keep conversations in local folders. Reinstall the OS, switch to the 
 - **Desktop app** whose Home screen shows which chats need to move between this computer and your server, with one *Sync now* button. Backup, restore, history/undo and settings each have their own page. Light, dark, or matching your system.
 - **Terminal UI** (Bubble Tea) and a full **CLI** for scripting.
 - **Sync through your own server** over SFTP, with encryption recommended at setup (Argon2id + ChaCha20-Poly1305).
+- **Search inside chats**, choose which chats to sync, and undo a delete from History.
 - **Read and compare**: open a Claude Code chat before restoring or deleting it, and see where two copies differ when a chat changed on both computers.
 - **Cross-OS restore**: project paths inside conversations are rewritten to the matching folder on the other OS.
 - **Automatic sync** every 30 minutes (systemd timer / Task Scheduler) that asks in a desktop popup before uploading.
@@ -118,7 +119,7 @@ Run `sessionbridge --help` for every flag.
 **Check for updates** in the app (or `sessionbridge update`) compares your build with GitHub `main`:
 
 - **Git clone:** refuses if the clone is not on `main`, has local changes, or is not the official repository; otherwise pulls and rebuilds. Only the clone the app was built from (or sits inside) is used, never the folder you start it in.
-- **No clone:** downloads the matching binary from the rolling `latest` release and verifies its checksum. Releases are not signed. `.github/workflows/release.yml` rebuilds it on every push to `main`.
+- **No clone:** downloads the matching binary from the rolling `latest` release and verifies its checksum. Each release carries a signed record that GitHub built it from this repository; check a download with `gh attestation verify FILE --repo dew97-tech/SessionBridge`. The updater itself does not check that record yet. `.github/workflows/release.yml` rebuilds it on every push to `main`.
 
 ## Development
 

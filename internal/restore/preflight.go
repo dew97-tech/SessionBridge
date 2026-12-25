@@ -65,7 +65,7 @@ func Preflight(o Options) (*PreflightReport, error) {
 	}
 	sessionMode := len(o.Sessions) > 0 || m.Partial
 	cross := m.OS != hostOS
-	dirLabel := fmt.Sprintf("Same OS (%s)", prettyOS(hostOS))
+	dirLabel := fmt.Sprintf("Same system, %s", prettyOS(hostOS))
 	if cross {
 		dirLabel = fmt.Sprintf("%s → %s", prettyOS(m.OS), prettyOS(hostOS))
 	}
@@ -81,14 +81,14 @@ func Preflight(o Options) (*PreflightReport, error) {
 	if cross && !sessionMode {
 		rep.CanProceed = false
 		rep.Checks = append(rep.Checks, PreflightCheck{
-			Name:   "Restore Mode",
+			Name:   "Whole apps",
 			Status: "block",
-			Detail: fmt.Sprintf("Archive is from %s; whole-profile restore is same-OS only.", m.OS),
-			Hint:   "Select individual sessions to migrate across OSes.",
+			Detail: fmt.Sprintf("This backup is from %s. Whole apps can only be restored on the same system.", prettyOS(m.OS)),
+			Hint:   "Pick single chats instead.",
 		})
 	} else {
 		rep.Checks = append(rep.Checks, PreflightCheck{
-			Name:   "OS Direction",
+			Name:   "System",
 			Status: "ok",
 			Detail: dirLabel,
 		})
@@ -124,21 +124,21 @@ func Preflight(o Options) (*PreflightReport, error) {
 	if perr != nil {
 		rep.CanProceed = false
 		rep.Checks = append(rep.Checks, PreflightCheck{
-			Name:   "Running Apps",
+			Name:   "Open apps",
 			Status: "block",
-			Detail: fmt.Sprintf("Cannot inspect running processes: %v", perr),
-			Hint:   "Run SessionBridge from a standard user terminal.",
+			Detail: fmt.Sprintf("Could not check which apps are open: %v", perr),
+			Hint:   "Start SessionBridge as your normal user.",
 		})
 	} else {
 		for _, pe := range entries {
 			p, _ := profile.Get(pe.Name)
 			if b := profile.BusyProcs(p, procs); len(b) > 0 {
-				hint := fmt.Sprintf("Quit %s completely (check tray icon).", pe.Name)
+				hint := fmt.Sprintf("Quit %s completely, including its tray icon.", p.Label())
 				if strings.HasPrefix(pe.Name, "antigravity") {
 					if hostOS == "windows" {
-						hint = "Quit Antigravity and end any leftover sidecar_sdk process in Task Manager."
+						hint = "Quit Antigravity. If it still shows as open, end sidecar_sdk in Task Manager."
 					} else {
-						hint = "Quit Antigravity and run `pkill sidecar_sdk` if a background worker remains."
+						hint = "Quit Antigravity. If it still shows as open, run: pkill sidecar_sdk"
 					}
 				}
 				rep.RunningProcs = append(rep.RunningProcs, RunningProcInfo{Profile: pe.Name, Procs: b, Hint: hint})
@@ -147,16 +147,16 @@ func Preflight(o Options) (*PreflightReport, error) {
 		if len(rep.RunningProcs) > 0 {
 			rep.CanProceed = false
 			rep.Checks = append(rep.Checks, PreflightCheck{
-				Name:   "Running Apps",
+				Name:   "Open apps",
 				Status: "block",
-				Detail: fmt.Sprintf("%d app(s) still running", len(rep.RunningProcs)),
+				Detail: count(len(rep.RunningProcs), "app is", "apps are") + " still open",
 				Hint:   rep.RunningProcs[0].Hint,
 			})
 		} else {
 			rep.Checks = append(rep.Checks, PreflightCheck{
-				Name:   "Running Apps",
+				Name:   "Open apps",
 				Status: "ok",
-				Detail: "All target apps are closed",
+				Detail: "All closed",
 			})
 		}
 	}
@@ -191,10 +191,10 @@ func Preflight(o Options) (*PreflightReport, error) {
 				if ferr != nil {
 					rep.CanProceed = false
 					rep.Checks = append(rep.Checks, PreflightCheck{
-						Name:   "Target Folder (" + pe.Name + ")",
+						Name:   p.Label() + " folder",
 						Status: "block",
 						Detail: ferr.Error(),
-						Hint:   "Open the app once on this machine or configure a root override.",
+						Hint:   "Open the app once on this computer, or set its folder in Settings.",
 					})
 					continue
 				}
@@ -212,19 +212,19 @@ func Preflight(o Options) (*PreflightReport, error) {
 			if !writable {
 				rep.CanProceed = false
 				rep.Checks = append(rep.Checks, PreflightCheck{
-					Name:   "Permissions (" + pe.Name + ")",
+					Name:   p.Label() + " folder",
 					Status: "block",
-					Detail: fmt.Sprintf("Target folder %s is not writable.", dir),
-					Hint:   "Check folder permissions or mount flags.",
+					Detail: fmt.Sprintf("SessionBridge may not write to %s.", dir),
+					Hint:   "Check who owns the folder, and that the drive is not read-only.",
 				})
 			}
 			if free > 0 && free < needBytes {
 				rep.CanProceed = false
 				rep.Checks = append(rep.Checks, PreflightCheck{
-					Name:   "Disk Space (" + pe.Name + ")",
+					Name:   "Free space",
 					Status: "block",
-					Detail: fmt.Sprintf("Only %d MB free at %s (need ~%d MB for staging + quarantine).", free>>20, dir, needBytes>>20),
-					Hint:   "Free up disk space or clean old .sessionbridge-prerestore-* folders.",
+					Detail: fmt.Sprintf("Only %d MB free in %s. This restore needs about %d MB.", free>>20, dir, needBytes>>20),
+					Hint:   "Free up space, or clear old undo files in History.",
 				})
 			}
 
@@ -233,7 +233,7 @@ func Preflight(o Options) (*PreflightReport, error) {
 				liveDB := filepath.Join(dir, dbName)
 				if fe, ok := byPath[pe.Name+"/"+re.ID+"/"+dbName]; ok && fe.SQLite != nil && sqlitesnap.IsSQLite(liveDB) {
 					if info, err := sqlitesnap.Inspect(liveDB); err == nil && info.SchemaFP != "" && fe.SQLite.SchemaFP != "" && info.SchemaFP != fe.SQLite.SchemaFP {
-						rep.SchemaWarnings = append(rep.SchemaWarnings, fmt.Sprintf("%s/%s: live schema (%s) differs from archive (%s)", pe.Name, dbName, info.SchemaFP, fe.SQLite.SchemaFP))
+						rep.SchemaWarnings = append(rep.SchemaWarnings, fmt.Sprintf("%s has changed how it stores its list of chats (%s) since this backup", p.Label(), dbName))
 					}
 				}
 			}
@@ -249,25 +249,25 @@ func Preflight(o Options) (*PreflightReport, error) {
 	}
 	if len(rep.SchemaWarnings) > 0 {
 		rep.Checks = append(rep.Checks, PreflightCheck{
-			Name:   "SQLite Schema",
+			Name:   "App version",
 			Status: "warn",
 			Detail: strings.Join(rep.SchemaWarnings, "; "),
-			Hint:   "Upsert only writes columns present in the live database; verify after launch.",
+			Hint:   "Only details the app still uses are restored. Open the app afterwards and check that the chat is listed.",
 		})
 	}
 	if len(rep.PBWarnings) > 0 {
 		rep.Checks = append(rep.Checks, PreflightCheck{
-			Name:   "Legacy .pb Format",
+			Name:   "Older chats",
 			Status: "warn",
-			Detail: fmt.Sprintf("%d legacy .pb Antigravity session(s) selected for cross-OS restore", len(rep.PBWarnings)),
-			Hint:   "Newer .db sessions are confirmed portable; .pb files are machine-encrypted in some versions.",
+			Detail: count(len(rep.PBWarnings), "older Antigravity chat", "older Antigravity chats") + " may not open on a different system",
+			Hint:   "Some versions of Antigravity lock these chats to one computer. Restoring them does no harm.",
 		})
 	}
 	if len(rep.TargetDirs) > 0 && rep.CanProceed {
 		rep.Checks = append(rep.Checks, PreflightCheck{
-			Name:   "Storage & Permissions",
+			Name:   "Space and access",
 			Status: "ok",
-			Detail: fmt.Sprintf("%d target root(s) writable with sufficient free space", len(rep.TargetDirs)),
+			Detail: "Enough free space, and the folders can be written to",
 		})
 	}
 	return rep, nil
@@ -285,6 +285,13 @@ func checkDirWritable(dir string) bool {
 	_ = f.Close()
 	_ = os.Remove(name)
 	return true
+}
+
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 func prettyOS(osName string) string {

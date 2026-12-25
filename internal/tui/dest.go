@@ -93,7 +93,7 @@ func (m model) keyDest(s string) (tea.Model, tea.Cmd) {
 					n++
 				}
 			}
-			m.status = fmt.Sprintf("applied %s to %d session(s) from %s", chosen, n, cur.SourceProject)
+			m.status = fmt.Sprintf("applied %s to %d chat(s) from %s", chosen, n, cur.SourceProject)
 		}
 	case "A":
 		if m.dcursor < len(m.dest) {
@@ -105,14 +105,14 @@ func (m model) keyDest(s string) (tea.Model, tea.Cmd) {
 			for _, r := range m.dest {
 				m.targets[r.Key] = chosen
 			}
-			m.status = fmt.Sprintf("applied %s to all %d selected session(s)", chosen, len(m.dest))
+			m.status = fmt.Sprintf("applied %s to all %d chosen chats", chosen, len(m.dest))
 		}
 	case "s":
 		if m.dcursor < len(m.dest) && m.archive != nil {
 			cur := m.dest[m.dcursor]
 			chosen := m.where(cur)
 			if cur.SourceProject == "" || chosen == "" || m.archive.m.OS == runtime.GOOS {
-				m.status = "select a cross-OS session with a chosen folder to save to PathMap"
+				m.status = "pick a chat from the other system that has a folder chosen"
 				return m, nil
 			}
 			pair := pathmap.Pair{Windows: cur.SourceProject, Linux: chosen}
@@ -125,11 +125,11 @@ func (m model) keyDest(s string) (tea.Model, tea.Cmd) {
 				c.PathMap = m.cfg.PathMap
 				_ = m.svc.SaveConfig(c)
 			}
-			m.status = fmt.Sprintf("saved to PathMap: %s <-> %s", pair.Windows, pair.Linux)
+			m.status = fmt.Sprintf("matching folders saved: %s <-> %s", pair.Windows, pair.Linux)
 		}
 	case "c":
 		m.policy = nextPolicy(m.policy)
-		m.status = "conflict policy: " + m.policy
+		m.status = "if a chat exists on both sides: " + m.policy
 	case "esc":
 		m.phase = phBrowse
 	case "r":
@@ -282,7 +282,7 @@ func (m model) keyPicker(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m model) viewDest() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "  Where should each conversation go?  %s\n\n", stDim.Render("conflict policy: "+m.effectivePolicy()))
+	fmt.Fprintf(&b, "  Where should each conversation go?  %s\n\n", stDim.Render("if a chat exists on both sides: "+m.effectivePolicy()))
 	h := (m.listHeight() - 2) / 2
 	if h < 2 {
 		h = 2

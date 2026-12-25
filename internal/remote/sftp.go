@@ -41,9 +41,10 @@ type TestResult struct {
 	Fingerprint string `json:"fingerprint"`
 	Writable    bool   `json:"writable"`
 	LatencyMs   int64  `json:"latency_ms"`
+	ClockAhead  int64  `json:"clock_ahead"` // seconds this computer is ahead of the server; negative when behind
 }
 
-// RemoteArchive describes one archive stored on the HostTier VPC shared folder.
+// RemoteArchive describes one archive stored on the your server shared folder.
 type RemoteArchive struct {
 	Name      string            `json:"name"`
 	Remote    string            `json:"remote_path"`
@@ -66,10 +67,10 @@ type Client struct {
 // NewClient creates a remote SFTP client from config and secrets.
 func NewClient(cfg config.RemoteConfig, secrets config.Secrets, knownHostsPath string) (*Client, error) {
 	if strings.TrimSpace(cfg.Host) == "" {
-		return nil, errors.New("HostTier VPC host/IP is not configured")
+		return nil, errors.New("the server address is not configured")
 	}
 	if strings.TrimSpace(cfg.User) == "" {
-		return nil, errors.New("HostTier VPC SSH username is not configured")
+		return nil, errors.New("the server username is not configured")
 	}
 	if cfg.Port <= 0 {
 		cfg.Port = 22
@@ -112,7 +113,7 @@ func (c *Client) dial(ctx context.Context) (*ssh.Client, *sftp.Client, string, e
 		)
 	}
 	if len(auths) == 0 {
-		return nil, nil, "", errors.New("no SSH password or private key configured for HostTier VPC")
+		return nil, nil, "", errors.New("no SSH password or private key configured for your server")
 	}
 
 	var hostFP string
@@ -169,8 +170,13 @@ func (c *Client) TestConnection(ctx context.Context) (*TestResult, error) {
 	}
 	probe := path.Join(c.cfg.RemoteDir, ".sb-writecheck-"+fmt.Sprintf("%d", time.Now().UnixNano()))
 	writable := false
+	var offset time.Duration
 	if f, err := fc.Create(probe); err == nil {
 		_ = f.Close()
+		// The server stamps the new file with its own clock, which every computer can be compared to.
+		if st, err := fc.Stat(probe); err == nil {
+			offset = localNow().Sub(st.ModTime()).Round(time.Second)
+		}
 		_ = fc.Remove(probe)
 		writable = true
 	}
@@ -181,8 +187,12 @@ func (c *Client) TestConnection(ctx context.Context) (*TestResult, error) {
 		Fingerprint: fp,
 		Writable:    writable,
 		LatencyMs:   time.Since(start).Milliseconds(),
+		ClockAhead:  int64(offset / time.Second),
 	}, nil
 }
+
+// localNow is this computer's clock; a var so tests can set it wrong.
+var localNow = time.Now
 
 // List enumerates archives in RemoteDir and downloads only small *.manifest.json sidecars (cached locally).
 func (c *Client) List(ctx context.Context, cacheDir string) ([]RemoteArchive, error) {
@@ -826,7 +836,7 @@ func (c *Client) RenameDir(ctx context.Context, newDir string) (string, error) {
 	defer fc.Close()
 
 	if _, err := fc.Stat(target); err == nil {
-		return "", fmt.Errorf("target folder %s already exists on VPS; save it in HostTier VPC settings or choose another name", target)
+		return "", fmt.Errorf("target folder %s already exists on the server; save it in the server settings or choose another name", target)
 	}
 
 	if oldDir != "" && oldDir != "/" && oldDir != "." {

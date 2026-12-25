@@ -41,12 +41,12 @@ usage:
   sessionbridge rollback [JOURNAL] [--yes]          undo a restore using its journal (dry run without --yes)
   sessionbridge clean    [--older-than 7d] [--yes]  remove old quarantine folders and pre-restore archives
   sessionbridge history  [--limit 30]               show past backup/restore/verify/rollback operations
-  sessionbridge doctor                              check OS, app folders, running processes, and HostTier VPC
+  sessionbridge doctor                              check OS, app folders, running processes, and your server
   sessionbridge run      PRESET                     run a named backup preset from config.json
-  sessionbridge sync     [--yes] [--confirm] [--push-only] [--pull-only] [--json]  pull newer & push local sessions with HostTier VPC
+  sessionbridge sync     [--yes] [--confirm] [--push-only] [--pull-only] [--json]  pull newer & push local sessions with your server
   sessionbridge resolve  KEY local|server           pick a copy of a chat that changed on two computers
-  sessionbridge pathmap  sync                       merge Windows <-> Linux pathmap entries with HostTier VPC
-  sessionbridge autosync status | install [--every 30m] | uninstall   manage automatic background VPC uploads
+  sessionbridge pathmap  sync                       merge Windows <-> Linux pathmap entries with your server
+  sessionbridge autosync status | install [--every 30m] | uninstall   manage automatic background uploads
   sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME [--allow-plain]
   sessionbridge update [--check]                    pull GitHub main (git clone) or download the latest release, install, and re-point launcher + auto-sync
   sessionbridge version                             show this build's version and commit
@@ -155,7 +155,7 @@ func run(args []string) error {
 	sessions := fs.String("session", "", "comma-separated session keys (see `sessionbridge sessions`)")
 	to := fs.String("to", "", "restore: project folder on this machine for every --session")
 	policy := fs.String("on-conflict", "", "conflict policy: smart, keep-newer, keep-richer, skip-existing, prefer-archive")
-	upload := fs.Bool("upload", false, "backup: upload archive to HostTier VPC after completion")
+	upload := fs.Bool("upload", false, "backup: upload archive to your server after completion")
 	verify := fs.Bool("verify", false, "backup: verify SHA-256 checksums immediately after packing")
 	olderThan := fs.Duration("older-than", 7*24*time.Hour, "clean: remove leftovers older than duration")
 	limit := fs.Int("limit", 30, "history: max entries to show")
@@ -560,7 +560,7 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 			fmt.Printf("\n  Note: these apps are running, so their sessions will be skipped on pull (close them to include): %s\n", strings.Join(st.RunningApps, ", "))
 		}
 		if st.InSync {
-			fmt.Println("\nAlready in sync with HostTier VPC.")
+			fmt.Println("\nAlready in sync with your server.")
 		} else {
 			fmt.Println("\nRe-run with `sessionbridge sync --yes` to apply.")
 		}
@@ -597,15 +597,15 @@ func confirmSync(ctx context.Context, svc *app.Service, pull, push bool) (bool, 
 		nPush = len(st.LocalNewer)
 	}
 	if nPull+nPush == 0 {
-		fmt.Println("Already in sync with HostTier VPC; nothing to confirm.")
+		fmt.Println("Already in sync with your server; nothing to confirm.")
 		return false, nil
 	}
 	var parts []string
 	if nPull > 0 {
-		parts = append(parts, fmt.Sprintf("download %d newer session(s) from your VPS", nPull))
+		parts = append(parts, fmt.Sprintf("download %d newer session(s) from your server", nPull))
 	}
 	if nPush > 0 {
-		parts = append(parts, fmt.Sprintf("upload %d changed session(s) to your VPS", nPush))
+		parts = append(parts, fmt.Sprintf("upload %d changed session(s) to your server", nPush))
 	}
 	body := "SessionBridge wants to " + strings.Join(parts, " and ") + ". Skip or ignore to cancel."
 	ok, err := gui.Confirm("Sync chat sessions?", body)
@@ -662,7 +662,7 @@ func runPathMap(svc *app.Service, pos []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("shared PathMap synchronized: %d pairs total (+%d added locally, +%d uploaded to VPC)\n",
+	fmt.Printf("shared PathMap synchronized: %d pairs total (+%d added locally, +%d uploaded to the server)\n",
 		len(res.Pairs), res.AddedLocal, res.AddedRemote)
 	return nil
 }
@@ -740,12 +740,12 @@ func doctor(svc *app.Service) error {
 	if cfg.Remote.Host != "" {
 		res, err := svc.RemoteTest(context.Background())
 		if err != nil {
-			fmt.Printf("HostTier VPC:  ERROR (%v)\n", err)
+			fmt.Printf("your server:  ERROR (%v)\n", err)
 		} else {
-			fmt.Printf("HostTier VPC:  OK (%s:%d writable=%v %dms)\n", res.Host, res.Port, res.Writable, res.LatencyMs)
+			fmt.Printf("your server:  OK (%s:%d writable=%v %dms)\n", res.Host, res.Port, res.Writable, res.LatencyMs)
 		}
 	} else {
-		fmt.Println("HostTier VPC:  not configured")
+		fmt.Println("your server:  not configured")
 	}
 	return nil
 }

@@ -20,26 +20,26 @@ func FriendlyError(err error) FriendlyErr {
 	switch {
 	case strings.Contains(low, "close these apps before restoring"), strings.Contains(low, "close these apps before rolling back"):
 		return FriendlyErr{
-			Summary: "Target applications must be closed first.",
-			Hint:    "Quit the listed apps completely (including system tray icons and any sidecar_sdk background process) and retry.",
+			Summary: "Close the apps first.",
+			Hint:    "Quit Claude and Antigravity completely, including their tray icons, then try again.",
 			Detail:  raw,
 		}
 	case strings.Contains(low, "read-only file system") || strings.Contains(low, "fast startup"):
 		return FriendlyErr{
-			Summary: "Destination folder is read-only.",
-			Hint:    "If writing to a shared Windows NTFS partition from Omarchy, turn off Windows Fast Startup or pick a Linux folder.",
+			Summary: "That folder can’t be written to.",
+			Hint:    "If it is on your Windows drive, turn off Fast Startup in Windows, or pick a Linux folder.",
 			Detail:  raw,
 		}
 	case strings.Contains(low, "no folder on this machine") || strings.Contains(low, "pathmap"):
 		return FriendlyErr{
-			Summary: "Some selected sessions need a destination project folder on this machine.",
-			Hint:    "Pick a local project folder for each unmapped session or add a pair to PathMap.",
+			Summary: "Some chats need a project folder on this computer.",
+			Hint:    "Pick a folder for each one, or add a pair of matching folders in Settings.",
 			Detail:  raw,
 		}
 	case strings.Contains(low, "checksum mismatch") || strings.Contains(low, "archive truncated"):
 		return FriendlyErr{
-			Summary: "Archive integrity check failed.",
-			Hint:    "The archive appears incomplete or corrupted. Nothing on your machine was modified. Re-copy or re-download the archive.",
+			Summary: "This backup is damaged or incomplete.",
+			Hint:    "Nothing on this computer was changed. Copy or download the backup again.",
 			Detail:  raw,
 		}
 	case strings.Contains(low, "ssh host key changed"):
@@ -50,8 +50,8 @@ func FriendlyError(err error) FriendlyErr {
 		}
 	case strings.Contains(low, "ssh handshake") || strings.Contains(low, "unable to authenticate") || strings.Contains(low, "bad credentials"):
 		return FriendlyErr{
-			Summary: "Could not authenticate with your HostTier VPC.",
-			Hint:    "Double-check the IP, SSH port, username, and password/key in HostTier VPC settings.",
+			Summary: "Your server refused the sign-in.",
+			Hint:    "Check the address, port, username and password under Your server.",
 			Detail:  raw,
 		}
 	case strings.Contains(low, "this server backup is not encrypted"):
@@ -62,20 +62,20 @@ func FriendlyError(err error) FriendlyErr {
 		}
 	case strings.Contains(low, "wrong passphrase"):
 		return FriendlyErr{
-			Summary: "Archive decryption failed.",
-			Hint:    "Check the archive encryption passphrase in HostTier VPC settings.",
+			Summary: "The passphrase doesn’t open this backup.",
+			Hint:    "Use the same passphrase as on the computer that made it. You can set it under Your server.",
 			Detail:  raw,
 		}
 	case strings.Contains(low, "another sessionbridge operation is already running"):
 		return FriendlyErr{
-			Summary: "Another SessionBridge operation is already running.",
-			Hint:    "Wait for the active backup or restore to finish before starting a new one.",
+			Summary: "SessionBridge is already busy.",
+			Hint:    "Wait for the current backup, restore or sync to finish.",
 			Detail:  raw,
 		}
 	case strings.Contains(low, "permission denied"):
 		return FriendlyErr{
-			Summary: "Permission denied accessing a required folder.",
-			Hint:    "Verify folder ownership/permissions and ensure you are running as the desktop user.",
+			Summary: "SessionBridge may not open a folder it needs.",
+			Hint:    "Check who owns the folder, and start SessionBridge as your normal user.",
 			Detail:  raw,
 		}
 	default:

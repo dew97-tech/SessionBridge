@@ -140,7 +140,7 @@ func TestBackupScreenFlow(t *testing.T) {
 		t.Fatalf("after selecting one:\n%s", v)
 	}
 	m = press(m, "b")
-	if m.phase != phConfirm || !strings.Contains(m.View(), "Back up 1 sessions") {
+	if m.phase != phConfirm || !strings.Contains(m.View(), "Back up 1 chat") {
 		t.Fatalf("confirm screen:\n%s", m.View())
 	}
 	m = press(m, "n")
@@ -218,7 +218,7 @@ func TestDeleteSessionDoubleWarningTUI(t *testing.T) {
 		t.Fatalf("expected phDelete1, got %v", m.phase)
 	}
 	v1 := m.View()
-	if !strings.Contains(v1, "Warning 1 of 2") || !strings.Contains(v1, "Refactor auth") || !strings.Contains(v1, "14") {
+	if !strings.Contains(v1, "step 1 of 2") || !strings.Contains(v1, "Refactor auth") || !strings.Contains(v1, "14") {
 		t.Fatalf("missing details in warning 1:\n%s", v1)
 	}
 
@@ -234,7 +234,7 @@ func TestDeleteSessionDoubleWarningTUI(t *testing.T) {
 		t.Fatalf("expected phDelete2, got %v", m.phase)
 	}
 	v2 := m.View()
-	if !strings.Contains(v2, "IRREVERSIBLE") || !strings.Contains(v2, "DELETE") {
+	if !strings.Contains(v2, "can’t be undone") || !strings.Contains(v2, "DELETE") {
 		t.Fatalf("missing irreversible warning in step 2:\n%s", v2)
 	}
 	// Wrong input keeps phDelete2 and sets status hint.

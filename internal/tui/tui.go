@@ -1,5 +1,5 @@
 // Package tui is sessionbridge's terminal UI: pick sessions with checkboxes, back them up,
-// restore selected sessions, inspect history/rollback, and manage paths & HostTier VPC sync.
+// restore selected sessions, inspect history/rollback, and manage paths & your server sync.
 package tui
 
 import (
@@ -133,7 +133,7 @@ type model struct {
 	failed           bool              // the last result is an error
 	policy           string            // conflict policy
 	wholeProfiles    bool              // backup mode toggle: sessions vs whole profiles
-	uploadAfter      bool              // backup + upload to HostTier VPC
+	uploadAfter      bool              // backup + upload to your server
 	switchToGUI      bool
 	history          []config.HistoryEntry
 	hcursor          int
@@ -401,7 +401,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case archivesMsg:
 		m.archives, m.leftovers = msg.list, msg.leftovers
 		if msg.err != nil {
-			m.status = "archive load error: " + msg.err.Error()
+			m.status = "could not open the backup: " + msg.err.Error()
 		}
 		m.acursor = 0
 		return m, nil
@@ -820,7 +820,7 @@ func (m model) keyArchives(s string) (tea.Model, tea.Cmd) {
 					m.status = "this backup is not encrypted, but encryption is on; press Enter again only if you made it yourself"
 					return m, nil
 				}
-				m.phase, m.text, m.started = phWorking, "downloading from HostTier VPC…", time.Now()
+				m.phase, m.text, m.started = phWorking, "downloading from your server…", time.Now()
 				ch := make(chan progress.Event, 32)
 				m.progCh = ch
 				return m, tea.Batch(tick(), waitProg(ch), func() tea.Msg {
@@ -841,7 +841,7 @@ func (m model) keyArchives(s string) (tea.Model, tea.Cmd) {
 				})
 			}
 			if a.sessions == 0 {
-				m.status = "this archive has no session index (made before session support); use `sessionbridge restore` on the command line"
+				m.status = "this backup has no list of chats; use `sessionbridge restore` on the command line"
 				return m, nil
 			}
 			var items []Item
@@ -955,7 +955,7 @@ func (m model) confirmBackup() (tea.Model, tea.Cmd) {
 		var b strings.Builder
 		fmt.Fprintf(&b, "Back up whole app profiles to\n  %s\n", m.cfg.Dest)
 		if m.uploadAfter {
-			b.WriteString("Then verify and upload to HostTier VPC.\n")
+			b.WriteString("Then verify and upload to your server.\n")
 		}
 		b.WriteString("\nSecrets are never written to archives. Proceed? [y/n]")
 		m.text, m.phase, m.boxOffset = b.String(), phConfirm, 0
@@ -963,13 +963,13 @@ func (m model) confirmBackup() (tea.Model, tea.Cmd) {
 	}
 	keys, size := m.backup.tree.Selected()
 	if len(keys) == 0 {
-		m.status = "nothing selected: space toggles a session, space on a project row selects the whole project"
+		m.status = "nothing selected: space picks a chat, space on a project row selects the whole project"
 		return m, nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Back up %d sessions (%s) to\n  %s\n", len(keys), human(size), m.cfg.Dest)
+	fmt.Fprintf(&b, "Back up %s (%s) to\n  %s\n", chats(len(keys)), human(size), m.cfg.Dest)
 	if m.uploadAfter {
-		b.WriteString("Then verify and upload to HostTier VPC.\n")
+		b.WriteString("Then verify and upload to your server.\n")
 	}
 	if len(m.running) > 0 {
 		b.WriteString("\nRunning apps (their databases are snapshotted live, which is safe):\n")
@@ -1043,7 +1043,7 @@ func (m model) planRestore() (tea.Model, tea.Cmd) {
 		fmt.Fprintf(&b, "Summary: +%d add · ↻%d update · =%d identical · ⊘%d kept\n\n", add, repC, ident, kept)
 		text := strings.Replace(buf.String(), "dry run: nothing changed. Re-run with --yes to apply.", "", 1)
 		b.WriteString(strings.TrimSpace(text))
-		b.WriteString("\n\nReplaced files are kept aside, never deleted. (c cycles conflict policy)\nRestore these sessions? [y/n]")
+		b.WriteString("\n\nReplaced files are kept aside, never deleted. (c changes what happens to chats that exist on both sides)\nRestore these chats? [y/n]")
 		return doneMsg{text: b.String(), next: phConfirm}
 	})
 }
@@ -1102,12 +1102,12 @@ func (m model) apply(ch chan progress.Event) tea.Cmd {
 				fmt.Fprintf(&b, "Backup complete (%s):\n", time.Duration(sum.ElapsedMs)*time.Millisecond)
 				fmt.Fprintf(&b, "  Archive:  %s\n", sum.ArchivePath)
 				fmt.Fprintf(&b, "  Size:     %s compressed (%s raw)\n", human(sum.SizeBytes), human(sum.UnpackedBytes))
-				fmt.Fprintf(&b, "  Contents: %d sessions · %d files · %d secrets redacted\n", sum.SessionsCount, sum.FilesCount, sum.RedactedCount)
+				fmt.Fprintf(&b, "  Contents: %d chats · %d files · %d secrets redacted\n", sum.SessionsCount, sum.FilesCount, sum.RedactedCount)
 				if sum.Verified {
 					b.WriteString("  Verified: ✔ SHA-256 checksums match\n")
 				}
 				if sum.RemoteUploaded != "" {
-					fmt.Fprintf(&b, "  HostTier: ✔ Uploaded to %s\n", sum.RemoteUploaded)
+					fmt.Fprintf(&b, "  Server:   ✔ Uploaded to %s\n", sum.RemoteUploaded)
 				}
 				b.WriteString("\nPress any key.")
 				return doneMsg{text: b.String(), next: phResult}
@@ -1121,7 +1121,7 @@ func (m model) apply(ch chan progress.Event) tea.Cmd {
 				return doneMsg{text: buf.String(), err: err}
 			}
 			st, _ := os.Stat(out)
-			return doneMsg{text: fmt.Sprintf("%s\nBacked up %d sessions (%d files, %s compressed):\n  %s\n\nPress any key.", buf.String(), len(mf.Sessions), len(mf.Files), human(st.Size()), out), next: phResult}
+			return doneMsg{text: fmt.Sprintf("%s\nBacked up %d chats (%d files, %s compressed):\n  %s\n\nPress any key.", buf.String(), len(mf.Sessions), len(mf.Files), human(st.Size()), out), next: phResult}
 		}
 	}
 
@@ -1167,7 +1167,7 @@ func (m model) executeDelete() (tea.Model, tea.Cmd) {
 	}
 	target := *m.delTarget
 	m.delTarget, m.delInput = nil, ""
-	m.phase, m.text, m.started = phWorking, "deleting session…", time.Now()
+	m.phase, m.text, m.started = phWorking, "deleting chat…", time.Now()
 	return m, tea.Batch(tick(), func() tea.Msg {
 		res, err := m.svc.DeleteSession(app.DeleteSessionRequest{
 			Key:         target.Key,
@@ -1178,7 +1178,7 @@ func (m model) executeDelete() (tea.Model, tea.Cmd) {
 			return doneMsg{err: err}
 		}
 		return doneMsg{
-			text: fmt.Sprintf("Permanently deleted session:\n  Title: %s\n  Tool:  %s\n  Files removed: %d · DB rows removed: %d\n\nPress any key.",
+			text: fmt.Sprintf("Deleted for good:\n  Title: %s\n  App:   %s\n  Files removed: %d · DB rows removed: %d\n\nPress any key.",
 				res.Title, AppName(res.Profile), res.FilesRemoved, res.DBRowsRemoved),
 			next: phResult,
 		}
@@ -1194,7 +1194,7 @@ var (
 	stCursor = lipgloss.NewStyle().Reverse(true)
 	stGroup  = lipgloss.NewStyle().Bold(true)
 	stDim    = lipgloss.NewStyle().Faint(true)
-	stWarn   = lipgloss.NewStyle().Foreground(lipgloss.Color("#e6aa3e"))
+	stWarn   = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#725000", Dark: "#e6c15c"})
 	stHelp   = lipgloss.NewStyle().Faint(true)
 	stBox    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
 )
@@ -1205,7 +1205,7 @@ func (m model) View() string {
 	if banner {
 		b.WriteString(m.banner())
 	}
-	tabs := []string{" Back up ", " Restore ", " History ", " Paths & VPC "}
+	tabs := []string{" Back up ", " Restore ", " History ", " Settings "}
 	for i, t := range tabs {
 		if tab(i) == m.tab {
 			b.WriteString(stTabOn.Render(t))
@@ -1253,10 +1253,10 @@ func (m model) View() string {
 		if p == "" {
 			p = it.ProjectPath
 		}
-		body := fmt.Sprintf("You are about to delete this conversation from local storage:\n\n  Title:    %s\n  Tool:     %s\n  OS/Path:  %s/%s — %s\n  Messages: %d   Size: %s\n\nThis removes the conversation data from this machine.\nContinue to final confirmation? [y/n]",
+		body := fmt.Sprintf("This deletes the chat from this computer:\n\n  Title:    %s\n  App:      %s\n  Where:    %s/%s — %s\n  Messages: %d   Size: %s\n\nTo be able to undo it, delete it in the desktop app instead.\nContinue? [y/n]",
 			it.Title, AppName(it.Profile), m.osInfo.OS, m.osInfo.PrettyLabel, p, it.MessageCount, human(it.Size))
-		head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#e6aa3e")).Render("⚠ Warning 1 of 2 — Delete Session?")
-		b.WriteString(stBox.BorderForeground(lipgloss.Color("#e6aa3e")).Width(w).Render(head + "\n\n" + body))
+		head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#725000", Dark: "#e6c15c"}).Render("⚠ Delete chat (step 1 of 2)")
+		b.WriteString(stBox.BorderForeground(lipgloss.AdaptiveColor{Light: "#725000", Dark: "#e6c15c"}).Width(w).Render(head + "\n\n" + body))
 		return b.String()
 	case m.phase == phDelete2 && m.delTarget != nil:
 		w := m.width - 4
@@ -1264,10 +1264,10 @@ func (m model) View() string {
 			w = 44
 		}
 		it := m.delTarget
-		body := fmt.Sprintf("FINAL WARNING — THIS ACTION IS IRREVERSIBLE.\n\nSession %q (%s) will be permanently deleted and CANNOT be recovered unless you have a backup archive.\n\nType DELETE and press Enter to confirm, or Esc to cancel:\n\n  > %s▏",
+		body := fmt.Sprintf("This can’t be undone.\n\n%q (%s) will be deleted for good. Without a backup you can’t get it back.\n\nType DELETE and press Enter to confirm, or Esc to cancel:\n\n  > %s▏",
 			it.Title, AppName(it.Profile), m.delInput)
-		head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#ff7e78")).Render("✖ Warning 2 of 2 — Irreversible Permanent Deletion")
-		b.WriteString(stBox.BorderForeground(lipgloss.Color("#ff7e78")).Width(w).Render(head + "\n\n" + body))
+		head := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#a8123f", Dark: "#ff8fab"}).Render("✖ Delete for good? (step 2 of 2)")
+		b.WriteString(stBox.BorderForeground(lipgloss.AdaptiveColor{Light: "#a8123f", Dark: "#ff8fab"}).Width(w).Render(head + "\n\n" + body))
 		return b.String()
 	case m.phase == phEditDest:
 		b.WriteString("  Backup destination folder (~ supported, tab completes):\n\n  path: " + m.typed + "▏\n")
@@ -1282,7 +1282,7 @@ func (m model) View() string {
 	case m.tab == tabSettings:
 		b.WriteString(m.viewSettings())
 	case m.pane().tree == nil:
-		b.WriteString("  scanning sessions…\n")
+		b.WriteString("  looking for chats…\n")
 	default:
 		b.WriteString(m.viewTree())
 	}
@@ -1332,11 +1332,11 @@ func (m model) warnLine() string {
 			if m.archive.m.OS != m.osInfo.OS && m.osInfo.OS != "" {
 				dir = m.archive.m.OS + " → " + m.osInfo.OS
 			}
-			parts = append(parts, stDim.Render(fmt.Sprintf("archive: %s (%s, %s)", filepath.Base(m.archive.path), dir, m.archive.m.CreatedUTC.Local().Format("2006-01-02 15:04"))))
+			parts = append(parts, stDim.Render(fmt.Sprintf("backup: %s (%s, %s)", filepath.Base(m.archive.path), dir, m.archive.m.CreatedUTC.Local().Format("2006-01-02 15:04"))))
 		} else if m.remoteArchives {
-			parts = append(parts, stDim.Render("source: HostTier VPC (SFTP)"))
+			parts = append(parts, stDim.Render("from: your server"))
 		} else {
-			parts = append(parts, stDim.Render("source: Local archives"))
+			parts = append(parts, stDim.Render("from: this computer"))
 		}
 	}
 	return strings.Join(parts, "   ")
@@ -1347,9 +1347,9 @@ func (m model) viewTree() string {
 	lines := p.tree.Lines()
 	if len(lines) == 0 {
 		if p.tree.Filter != "" || p.tree.ProfileFilter != "" {
-			return emptyArt("no sessions match the filter", "esc or 0 clears it")
+			return emptyArt("no chats match", "esc or 0 clears it")
 		}
-		return emptyArt("no sessions found", "open an app once, then press r to rescan")
+		return emptyArt("no chats found", "open an app once, then press r to rescan")
 	}
 	h := m.listHeight()
 	var b strings.Builder
@@ -1403,9 +1403,9 @@ func (m model) renderLine(t *Tree, l Line, cur bool) string {
 func (m model) viewArchives() string {
 	if len(m.archives) == 0 {
 		if m.remoteArchives {
-			return emptyArt("no archives on HostTier VPC", "press L for local archives, or tab then u to back up & upload")
+			return emptyArt("no backups on your server", "press L for this computer, or tab then u to back up & upload")
 		}
-		return emptyArt("no archives yet in "+m.cfg.Dest, "press R for HostTier VPC, or tab to back up")
+		return emptyArt("no backups yet in "+m.cfg.Dest, "press R for your server, or tab to back up")
 	}
 	var b strings.Builder
 	h := m.listHeight()
@@ -1435,7 +1435,7 @@ func (m model) viewArchives() string {
 		if !a.isRemote {
 			label, _ = filepath.Rel(m.cfg.Dest, a.path)
 		}
-		row := fmt.Sprintf(" %s %s  %-9s %4d sessions  %9s  %s  %s", badge, created, kind, a.sessions, human(a.size), from, label)
+		row := fmt.Sprintf(" %s %s  %-9s %4d chats  %9s  %s  %s", badge, created, kind, a.sessions, human(a.size), from, label)
 		if i == m.acursor {
 			row = stCursor.Render(pad(row, m.width-1))
 		} else if a.m != nil && a.m.Partial {
@@ -1475,13 +1475,13 @@ func (m model) footer() string {
 		keys, size := m.restore.tree.Selected()
 		status = fmt.Sprintf("%s %d selected · %s of %s · policy=%s", meter(size, m.restore.tree.Total()), len(keys), human(size), human(m.restore.tree.Total()), m.effectivePolicy())
 	}
-	help := "space select · 0-5 app · / filter · s sort · m mode · b back up · u +VPC · D delete · d dest · g GUI · tab next · q quit"
+	help := "space select · 0-5 app · / filter · s sort · m mode · b back up · u +upload · D delete · d dest · g GUI · tab next · q quit"
 	switch m.tab {
 	case tabRestore:
-		help = "space select · 0-5 app · / filter · r restore · esc archives · g GUI · tab next · q quit"
+		help = "space select · 0-5 app · / filter · r restore · esc backups · g GUI · tab next · q quit"
 		switch m.phase {
 		case phPickArchive:
-			help = "↑/↓ choose · enter open · v verify · L local · R VPC · g GUI · tab next · q quit"
+			help = "↑/↓ choose · enter open · v verify · L local · R server · g GUI · tab next · q quit"
 		case phDest:
 			help = "↑/↓ move · enter folder · p same-project · A all · s save-pathmap · c policy · r restore · esc back"
 		case phPickDir:
@@ -1493,7 +1493,7 @@ func (m model) footer() string {
 	case tabHistory:
 		help = "↑/↓ move · u rollback · x clean >7d · r refresh · g GUI · tab next · q quit"
 	case tabSettings:
-		help = "t test HostTier VPC · d change dest · r refresh · g GUI · tab next · q quit"
+		help = "t test your server · d change dest · r refresh · g GUI · tab next · q quit"
 	}
 	return status + "\n" + helpChips(help)
 }

@@ -11,6 +11,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write # these two sign a record of where the binaries were built
+  attestations: write
 
 concurrency:
   group: latest-release
@@ -36,6 +38,10 @@ jobs:
             GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "out/sessionbridge-$os-$arch$ext" ./cmd/sessionbridge
           done
           cd out && sha256sum sessionbridge-* > checksums.txt
+      - name: Sign build provenance
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: out/sessionbridge-*
       - name: Write release notes
         env:
           BEFORE: ${{ github.event.before }}

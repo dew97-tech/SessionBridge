@@ -42,7 +42,7 @@ func (m model) keySettings(s string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.phase = phWorking
-		m.text = "testing HostTier VPC SFTP connection…"
+		m.text = "testing your server…"
 		m.started = time.Now()
 		return m, tea.Batch(tick(), func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -51,7 +51,7 @@ func (m model) keySettings(s string) (tea.Model, tea.Cmd) {
 			if err != nil {
 				return doneMsg{err: err}
 			}
-			body := fmt.Sprintf("HostTier VPC Connected!\n  Host:        %s:%d\n  Remote Dir:  %s\n  Writable:    %v\n  Fingerprint: %s\n  Latency:     %d ms\n\nPress any key.",
+			body := fmt.Sprintf("Connected to your server\n  Host:        %s:%d\n  Folder:      %s\n  Can write:   %v\n  Fingerprint: %s\n  Latency:     %d ms\n\nPress any key.",
 				tr.Host, tr.Port, tr.RemoteDir, tr.Writable, tr.Fingerprint, tr.LatencyMs)
 			return doneMsg{text: body, next: phResult}
 		})
@@ -102,8 +102,8 @@ func (m model) viewSettings() string {
 	if m.osInfo.PrettyLabel != "" {
 		osLabel = fmt.Sprintf("%s (%s/%s on %s)", m.osInfo.PrettyLabel, m.osInfo.OS, m.osInfo.Arch, m.osInfo.Host)
 	}
-	fmt.Fprintf(&b, "  %s  %s\n", stGroup.Render("Machine:"), osLabel)
-	fmt.Fprintf(&b, "  %s  %s  %s\n", stGroup.Render("Backup Dest:"), m.cfg.Dest, stDim.Render("(press d to change)"))
+	fmt.Fprintf(&b, "  %s  %s\n", stGroup.Render("This computer:"), osLabel)
+	fmt.Fprintf(&b, "  %s  %s  %s\n", stGroup.Render("Backup folder:"), m.cfg.Dest, stDim.Render("(press d to change)"))
 
 	if m.svc != nil {
 		cfg := m.svc.Config()
@@ -113,14 +113,14 @@ func (m model) viewSettings() string {
 			pwState = "saved"
 		}
 		fmt.Fprintf(&b, "  %s  %s@%s:%d  dir=%s  pw=%s  encrypt=%v  %s\n\n",
-			stGroup.Render("HostTier VPC:"),
+			stGroup.Render("Your server:"),
 			cfg.Remote.User, cfg.Remote.Host, cfg.Remote.Port, cfg.Remote.RemoteDir, pwState, cfg.Remote.Encrypt,
 			stDim.Render("(press t to test · edit in GUI or config.json)"))
 	} else {
 		b.WriteString("\n")
 	}
 
-	b.WriteString("  " + stGroup.Render("Detected App Roots:") + "\n")
+	b.WriteString("  " + stGroup.Render("Where each app keeps its chats:") + "\n")
 	for _, pi := range m.settingsProfiles {
 		for _, r := range pi.Roots {
 			p := r.Path
@@ -131,7 +131,7 @@ func (m model) viewSettings() string {
 		}
 	}
 	if len(m.cfg.PathMap) > 0 {
-		b.WriteString("\n  " + stGroup.Render("PathMap Pairs:") + "\n")
+		b.WriteString("\n  " + stGroup.Render("Matching folders:") + "\n")
 		for _, pm := range m.cfg.PathMap {
 			fmt.Fprintf(&b, "    %s  ⇄  %s\n", pm.Windows, pm.Linux)
 		}
