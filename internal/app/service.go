@@ -927,7 +927,7 @@ func (s *Service) Rollback(journalPath string, yes bool, prog progress.Func) (*r
 	}
 	start := time.Now()
 	var buf bytes.Buffer
-	res, err := restore.Rollback(journalPath, yes, nil, prog, &buf)
+	res, err := restore.Rollback(journalPath, yes, s.procsLister, prog, &buf)
 	if yes {
 		status, errMsg := "ok", ""
 		if err != nil {

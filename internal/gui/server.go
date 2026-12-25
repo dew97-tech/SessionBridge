@@ -267,6 +267,9 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/pathmap/sync", s.auth(s.post(s.handleSyncPathMap)))
 	mux.HandleFunc("/api/sync/status", s.auth(s.handleSyncStatus))
 	mux.HandleFunc("/api/sync/run", s.auth(s.post(s.handleSyncRun)))
+	mux.HandleFunc("/api/sync/compare", s.auth(s.handleSyncCompare))
+	mux.HandleFunc("/api/sync/resolve", s.auth(s.post(s.handleSyncResolve)))
+	mux.HandleFunc("/api/chat/preview", s.auth(s.handleChatPreview))
 	mux.HandleFunc("/api/autosync", s.auth(s.handleAutoSync))
 	mux.HandleFunc("/api/presets", s.auth(s.post(s.handlePresets)))
 	mux.HandleFunc("/api/presets/run", s.auth(s.post(s.handleRunPreset)))
@@ -955,6 +958,44 @@ func (s *server) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		return s.svc.RunSync(ctx, req, prog)
 	})
 	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": id})
+}
+
+func (s *server) handleSyncCompare(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	res, err := s.svc.CompareConflict(ctx, r.URL.Query().Get("key"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *server) handleSyncResolve(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Key    string `json:"key"`
+		Choice string `json:"choice"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	id := s.startJob("resolve", func(prog progress.Func) (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		return map[string]string{"choice": req.Choice}, s.svc.ResolveConflict(ctx, req.Key, req.Choice, prog)
+	})
+	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": id})
+}
+
+func (s *server) handleChatPreview(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	res, err := s.svc.PreviewChat(q.Get("key"), q.Get("archive"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *server) handleAutoSync(w http.ResponseWriter, r *http.Request) {

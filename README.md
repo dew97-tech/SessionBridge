@@ -12,9 +12,10 @@ These apps keep conversations in local folders. Reinstall the OS, switch to the 
 
 ## Features
 
-- **Desktop app** with a one-button Home screen (status, *Sync now*, automatic sync) and an Advanced area for backup, restore, history/undo and settings.
+- **Desktop app** whose Home screen shows which chats need to move between this computer and your server, with one *Sync now* button. Backup, restore, history/undo and settings each have their own page. Light, dark, or matching your system.
 - **Terminal UI** (Bubble Tea) and a full **CLI** for scripting.
 - **Sync through your own server** over SFTP, with encryption recommended at setup (Argon2id + ChaCha20-Poly1305).
+- **Read and compare**: open a Claude Code chat before restoring or deleting it, and see where two copies differ when a chat changed on both computers.
 - **Cross-OS restore**: project paths inside conversations are rewritten to the matching folder on the other OS.
 - **Automatic sync** every 30 minutes (systemd timer / Task Scheduler) that asks in a desktop popup before uploading.
 - **In-app updates** from GitHub `main` and one-click relaunch.
@@ -63,6 +64,7 @@ First launch walks you through connecting your server (address, username, passwo
 | Command | Purpose |
 |---|---|
 | `sync [--yes] [--confirm] [--push-only\|--pull-only]` | Sync with your server (dry run without `--yes`) |
+| `resolve KEY local\|server` | Pick a copy of a chat that changed on two computers |
 | `backup [--profile a,b \| --session k1,k2] [--upload]` | Create an archive |
 | `restore ARCHIVE [--session k1,k2 --to FOLDER] [--yes]` | Restore (plan only without `--yes`). `remote:NAME` restores from your server. |
 | `remote test \| ls \| push ARCHIVE \| pull NAME` | Work with your server directly |
@@ -123,6 +125,7 @@ Run `sessionbridge --help` for every flag.
 ```sh
 go vet ./...
 go test ./...
+go test -tags browser -run TestBrowser ./internal/gui   # main flows in a real browser; needs Node + Playwright
 go build -trimpath -ldflags "-s -w" -o dist/sessionbridge ./cmd/sessionbridge
 GOOS=windows go build -trimpath -ldflags "-s -w" -o dist/sessionbridge.exe ./cmd/sessionbridge
 ```

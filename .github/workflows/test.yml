@@ -1,0 +1,27 @@
+# Checks every branch and pull request: Go tests, both builds, and the main flows in a real browser.
+name: test
+
+on:
+  push:
+    branches-ignore: [main] # release.yml tests main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - run: GOOS=windows go build ./...
+      - name: Browser test
+        run: |
+          npm install -g playwright@1.63.0
+          npx playwright install --with-deps chromium
+          NODE_PATH="$(npm root -g)" go test -tags browser -run TestBrowser -v ./internal/gui

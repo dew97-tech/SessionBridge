@@ -248,6 +248,10 @@ func Run(o Options) (*Result, error) {
 		for _, rel := range append(append([]string{}, rp.Add...), rp.Replace...) {
 			staged := filepath.Join(staging, rp.Profile, rp.RootID, filepath.FromSlash(rel))
 			live := filepath.Join(rp.Dir, filepath.FromSlash(rp.target(rel)))
+			before, err := os.Stat(staged)
+			if err != nil {
+				return nil, err
+			}
 			if err := unredact(rp, rel, staged, live); err != nil {
 				return nil, fmt.Errorf("%s: %w (nothing changed)", rel, err)
 			}
@@ -259,6 +263,10 @@ func Run(o Options) (*Result, error) {
 			// keep the mode of the file being replaced; files with no live copy stay 0600
 			if st, err := os.Stat(live); err == nil {
 				os.Chmod(staged, st.Mode().Perm())
+			}
+			// Rewriting made a new file. Keep the chat's own time, or sync would take it for a fresh change.
+			if err := os.Chtimes(staged, before.ModTime(), before.ModTime()); err != nil {
+				return nil, err
 			}
 			if rStage != staging {
 				dstStaged := filepath.Join(rStage, rp.Profile, rp.RootID, filepath.FromSlash(rel))
@@ -560,6 +568,9 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 	for _, f := range m.Files {
 		kinds[f.Path] = f.Kind
 		archivedFiles[f.Path] = f
+	}
+	if err := countTranscripts(o.Archive, chosen, archivedFiles); err != nil {
+		return nil, nil, nil, err
 	}
 	idx := map[string]int{}
 	var plans []RootPlan

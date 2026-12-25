@@ -100,6 +100,7 @@ type FileEntry struct {
 	Kind    string           `json:"kind"`
 	ModTime time.Time        `json:"mtime"`
 	SQLite  *sqlitesnap.Info `json:"sqlite,omitempty"`
+	Lines   int              `json:"-"` // transcript length, filled in while planning a restore
 }
 
 // Split returns profile, rootID, rel for an archive path.
@@ -406,6 +407,53 @@ func ExtractWithProgress(p, dstDir string, want func(FileEntry) bool, prog progr
 		Label:      filepath.Base(p),
 	})
 	return m, nil
+}
+
+// Read streams the wanted files to fn without unpacking anything, and stops once all were seen.
+// Each one's checksum is verified, after fn has read it.
+func Read(p string, want map[string]bool, fn func(FileEntry, io.Reader) error) error {
+	r, err := open(p)
+	if err != nil {
+		return err
+	}
+	defer r.close()
+	m, err := r.manifest()
+	if err != nil {
+		return err
+	}
+	byPath := map[string]FileEntry{}
+	for _, fe := range m.Files {
+		if want[fe.Path] {
+			byPath[fe.Path] = fe
+		}
+	}
+	for len(byPath) > 0 {
+		hdr, err := r.tr.Next()
+		if err == io.EOF {
+			return fmt.Errorf("archive truncated: %d listed files missing", len(byPath))
+		}
+		if err != nil {
+			return err
+		}
+		name := strings.TrimPrefix(hdr.Name, "files/")
+		fe, ok := byPath[name]
+		if !ok {
+			continue
+		}
+		delete(byPath, name)
+		h := sha256.New()
+		tee := io.TeeReader(r.tr, h)
+		if err := fn(fe, tee); err != nil {
+			return err
+		}
+		if _, err := io.Copy(io.Discard, tee); err != nil {
+			return err
+		}
+		if hex.EncodeToString(h.Sum(nil)) != fe.SHA256 {
+			return fmt.Errorf("checksum mismatch for %s", name)
+		}
+	}
+	return nil
 }
 
 // Verify checks every file's checksum without writing anything.

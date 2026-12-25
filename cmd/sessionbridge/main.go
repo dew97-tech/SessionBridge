@@ -44,6 +44,7 @@ usage:
   sessionbridge doctor                              check OS, app folders, running processes, and HostTier VPC
   sessionbridge run      PRESET                     run a named backup preset from config.json
   sessionbridge sync     [--yes] [--confirm] [--push-only] [--pull-only] [--json]  pull newer & push local sessions with HostTier VPC
+  sessionbridge resolve  KEY local|server           pick a copy of a chat that changed on two computers
   sessionbridge pathmap  sync                       merge Windows <-> Linux pathmap entries with HostTier VPC
   sessionbridge autosync status | install [--every 30m] | uninstall   manage automatic background VPC uploads
   sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME [--allow-plain]
@@ -398,6 +399,15 @@ func run(args []string) error {
 		return runRemote(svc, pos, *allowPlain)
 	case "sync":
 		return runSync(svc, *yes, *pushOnly, *pullOnly, *confirm, *asJSON)
+	case "resolve":
+		if len(pos) != 2 {
+			return errors.New("usage: sessionbridge resolve KEY local|server")
+		}
+		if err := svc.ResolveConflict(context.Background(), pos[0], pos[1], cliProgress()); err != nil {
+			return err
+		}
+		fmt.Printf("kept the %s copy of %s\n", pos[1], pos[0])
+		return nil
 	case "pathmap":
 		return runPathMap(svc, pos)
 	case "autosync":
@@ -533,6 +543,8 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 			tag := d.TargetPath
 			if d.Unencrypted {
 				tag = "SKIPPED: UNENCRYPTED BACKUP"
+			} else if d.Conflict {
+				tag = "CHANGED ON BOTH: resolve"
 			} else if d.NeedsMap {
 				tag = "NEEDS PATHMAP"
 			} else if tag == "" {

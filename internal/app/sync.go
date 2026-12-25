@@ -45,6 +45,7 @@ type SyncSessionDiff struct {
 	TargetPath    string    `json:"target_path,omitempty"`
 	NeedsMap      bool      `json:"needs_map,omitempty"`
 	Unencrypted   bool      `json:"unencrypted,omitempty"`
+	Conflict      bool      `json:"conflict,omitempty"` // changed on both computers; waits for ResolveConflict
 }
 
 // SyncStatus summarizes how local conversations compare against archives stored on HostTier VPC.
@@ -91,6 +92,7 @@ type SyncResult struct {
 	PushedArchive   string             `json:"pushed_archive,omitempty"`
 	PushedSessions  int                `json:"pushed_sessions"`
 	SkippedUnmapped []string           `json:"skipped_unmapped,omitempty"`
+	Conflicts       []SyncSessionDiff  `json:"conflicts,omitempty"`
 	Warnings        []string           `json:"warnings,omitempty"`
 	StatusBefore    *SyncStatus        `json:"status_before,omitempty"`
 	ElapsedMs       int64              `json:"elapsed_ms"`
@@ -295,10 +297,16 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		localByKey[l.Key] = l
 	}
 
+	known := s.syncConflicts()
 	pullProfs := map[string]bool{}
 	addPull := func(key string, rl remoteLatest, unencrypted bool) {
 		loc, ok := localByKey[key]
 		if !ok || rl.entry.Updated.After(loc.Updated.Add(syncTimeSkew)) {
+			c, conflict := known[key]
+			conflict = conflict && ok && c.RemoteUpdated.Equal(rl.entry.Updated)
+			if conflict && c.Kept {
+				return
+			}
 			reason := "missing_locally"
 			var locTime time.Time
 			if ok {
@@ -323,6 +331,7 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 				TargetPath:    target,
 				NeedsMap:      needsMap,
 				Unencrypted:   unencrypted,
+				Conflict:      conflict,
 			}
 			st.RemoteNewer = append(st.RemoteNewer, diff)
 			pullProfs[rl.entry.Profile] = true
@@ -439,6 +448,10 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 				unencrypted++
 				continue
 			}
+			if d.Conflict {
+				res.Conflicts = append(res.Conflicts, d)
+				continue
+			}
 			if _, ok := busy[d.Profile]; ok {
 				busy[d.Profile]++
 				continue
@@ -486,11 +499,28 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 			if rerr != nil {
 				return res, rerr
 			}
-			res.PulledSessions += len(keys)
+			kept := map[string]bool{}
+			for _, c := range rsum.Conflicts {
+				if c.Choice == "" {
+					kept[c.SessionKey] = true
+				}
+			}
+			for _, d := range st.RemoteNewer {
+				if kept[d.Key] && d.ArchiveName == archName {
+					d.Conflict = true
+					res.Conflicts = append(res.Conflicts, d)
+					s.setSyncConflict(d.Key, &config.SyncConflict{RemoteUpdated: d.RemoteUpdated})
+				}
+			}
+			res.PulledSessions += len(keys) - len(kept)
 			res.PulledAdded += rsum.Added
 			res.PulledUpdated += rsum.Updated
 			res.Warnings = append(res.Warnings, rsum.Warnings...)
 		}
+	}
+
+	for _, d := range res.Conflicts {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%q changed on both computers; this computer's longer copy was kept. Compare them in the app, or pick one with `sessionbridge resolve %s local|server`", d.Title, d.Key))
 	}
 
 	// Push if any local session is missing or newer on this machine (or explicit sessions were chosen).

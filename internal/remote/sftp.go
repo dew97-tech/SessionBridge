@@ -793,14 +793,15 @@ func validateRemoteDir(dir string) (string, error) {
 	if !strings.HasPrefix(d, "/") {
 		return "", fmt.Errorf("remote folder path must start with '/': %q", dir)
 	}
-	clean := path.Clean(d)
-	if clean == "/" || clean == "." {
-		return "", fmt.Errorf("refusing root path %q for backup folder", dir)
-	}
-	for _, seg := range strings.Split(clean, "/") {
+	// Before Clean, which resolves ".." away and would turn /a/../b into /b.
+	for _, seg := range strings.Split(d, "/") {
 		if seg == ".." {
 			return "", fmt.Errorf("invalid remote folder path %q", dir)
 		}
+	}
+	clean := path.Clean(d)
+	if clean == "/" || clean == "." {
+		return "", fmt.Errorf("refusing root path %q for backup folder", dir)
 	}
 	return clean, nil
 }

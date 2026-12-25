@@ -3,6 +3,7 @@ package restore
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -251,8 +252,30 @@ func archiveRichness(archived archive.FileEntry, archRow sqlitesnap.Row) int {
 			return n
 		}
 	}
-	_ = archived
-	return 0
+	return archived.Lines
+}
+
+// countTranscripts fills in Lines for the chosen sessions' JSONL transcripts by reading them from
+// the archive. Without it a shorter archived chat could replace a longer live one unnoticed.
+func countTranscripts(archivePath string, chosen []archive.SessionEntry, files map[string]archive.FileEntry) error {
+	want := map[string]bool{}
+	for _, s := range chosen {
+		for _, ap := range s.Files {
+			if _, ok := files[ap]; ok && strings.HasSuffix(ap, ".jsonl") {
+				want[ap] = true
+			}
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	return archive.Read(archivePath, want, func(fe archive.FileEntry, r io.Reader) error {
+		_, lines, _ := inspectJSONLReader(r)
+		f := files[fe.Path]
+		f.Lines = lines
+		files[fe.Path] = f
+		return nil
+	})
 }
 
 func inspectJSONL(path string) (lastTS time.Time, nonEmptyLines int, hasTS bool) {
@@ -261,7 +284,11 @@ func inspectJSONL(path string) (lastTS time.Time, nonEmptyLines int, hasTS bool)
 		return time.Time{}, 0, false
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(f, 256*1024)
+	return inspectJSONLReader(f)
+}
+
+func inspectJSONLReader(src io.Reader) (lastTS time.Time, nonEmptyLines int, hasTS bool) {
+	r := bufio.NewReaderSize(src, 256*1024)
 	for {
 		line, err := r.ReadBytes('\n')
 		trimmed := strings.TrimSpace(string(line))
