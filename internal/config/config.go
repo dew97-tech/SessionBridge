@@ -112,6 +112,14 @@ type State struct {
 	RecentDests      []string             `json:"recent_dests,omitempty"`
 	RecentTargets    []string             `json:"recent_targets,omitempty"`
 	VerifiedArchives map[string]time.Time `json:"verified_archives,omitempty"`
+	// SyncConflicts are chats that changed on two computers and wait for the user to pick a copy, by session key.
+	SyncConflicts map[string]SyncConflict `json:"sync_conflicts,omitempty"`
+}
+
+// SyncConflict remembers which server copy a sync refused to put over a longer local chat.
+type SyncConflict struct {
+	RemoteUpdated time.Time `json:"remote_updated"` // a newer server copy makes the record stale
+	Kept          bool      `json:"kept,omitempty"` // the user chose the local copy
 }
 
 // HistoryCounts summarizes items affected by an operation.

@@ -252,6 +252,19 @@ func TestSFTPSharedPathMapRoundTrip(t *testing.T) {
 	}
 }
 
+func TestValidateRemoteDir(t *testing.T) {
+	for _, bad := range []string{"", "/", "relative/dir", "/a/../b", "/..", "/a/b/..", `/bad\path`} {
+		if got, err := validateRemoteDir(bad); err == nil {
+			t.Errorf("accepted %q as %q", bad, got)
+		}
+	}
+	for in, want := range map[string]string{"/srv/chats/": "/srv/chats", " /srv//chats ": "/srv/chats", "/srv/a..b": "/srv/a..b"} {
+		if got, err := validateRemoteDir(in); err != nil || got != want {
+			t.Errorf("validateRemoteDir(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
 func TestSFTPRenameDir(t *testing.T) {
 	remoteRoot := t.TempDir()
 	host, port := startMockSFTPServer(t, remoteRoot, "david", "hosttier-pw")

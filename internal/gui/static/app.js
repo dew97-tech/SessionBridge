@@ -18,6 +18,7 @@ const ICO = {
   shieldCheck: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l5 2v4.1c0 3.3-2.1 5.6-5 6.5-2.9-.9-5-3.2-5-6.5V3.8l5-2z"/><path d="M5.6 8.2l1.7 1.7 3.2-3.4"/></svg>',
   clean: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>',
   download: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.8 7.3L8 10.5l3.2-3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/></svg>',
+  read: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3h11v8H8l-3 2.5V11H2.5V3zM5 6h6M5 8.3h4"/></svg>',
   power: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>',
 };
 
@@ -296,6 +297,13 @@ function notify(msg, kind = 'ok') {
     setTimeout(removeNow, 220);
   }, kind === 'ok' ? 4600 : 12000);
 }
+
+// A button whose request failed must say why, even where its handler has no message of its own.
+window.addEventListener('unhandledrejection', e => {
+  if (!e.reason || !e.reason.friendly) return;
+  e.preventDefault();
+  notify(e.reason.message, 'err');
+});
 
 // ---- Navigation & Theme
 
@@ -647,6 +655,7 @@ function showModal(title, html, buttons, opts = {}) {
   const card = document.getElementById('modalCard');
   card.classList.toggle('modal-danger', !!opts.danger);
   card.classList.toggle('modal-wide', !!opts.wide);
+  card.classList.toggle('modal-compare', !!opts.compare);
   card.classList.remove('modal-escalate');
   if (opts.escalate && !prefersReducedMotion()) {
     void card.offsetWidth;
@@ -778,6 +787,70 @@ function runJobModal(title, endpoint, payload, onSuccess, onError, figure = '') 
     }
     showModal('Error', `<div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>`, [{ label: 'Close', cls: 'btn-primary', onClick: closeModal }]);
   });
+}
+
+// ---- Reading and comparing chats
+
+function messagesHTML(p, emptyText) {
+  if (!p.available) return '<p class="muted chat-none">This app stores the chat in a format SessionBridge can’t show yet.</p>';
+  if (!p.messages.length) return `<p class="muted chat-none">${emptyText}</p>`;
+  const skipped = p.skipped ? `<p class="muted chat-none">${plural(p.skipped, 'earlier message', 'earlier messages')} not shown</p>` : '';
+  return skipped + p.messages.map(m => `<div class="chat-msg is-${m.role === 'user' ? 'user' : 'assistant'}">
+    <span class="chat-who">${m.role === 'user' ? 'You' : 'Assistant'}</span><p dir="auto">${esc(m.text)}</p></div>`).join('');
+}
+
+async function openChatPreview(s, archive = '') {
+  if (!s) return;
+  const close = [{ label: 'Close', cls: 'btn-secondary', onClick: closeModal }];
+  const where = `${appPretty(s.Profile)}${s.Project ? ' · ' + s.Project : ''} · ${archive ? 'copy in this backup' : 'on this computer'}`;
+  showModal(s.Title, `<p class="muted">${esc(where)}</p><div id="chatRead" class="chat-read" tabindex="0" aria-label="Messages"><p class="muted chat-none">Opening…</p></div>`, close, { wide: true, initialFocus: '#chatRead' });
+  const box = document.getElementById('chatRead');
+  try {
+    const p = await api(`/api/chat/preview?key=${encodeURIComponent(s.Key)}&archive=${encodeURIComponent(archive)}`);
+    if (!box.isConnected) return;
+    box.innerHTML = messagesHTML(p, 'No written messages in this chat.');
+  } catch (err) {
+    if (box.isConnected) box.innerHTML = `<div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>`;
+  }
+}
+
+// A chat that went on separately on two computers: show where the copies part, and let the person pick.
+async function openCompare(d) {
+  const from = d.source_host ? `from ${d.source_host}` : '';
+  showModal(d.title || 'Compare copies', '<div id="cmp"><p class="muted">Reading both copies…</p></div>', [{ label: 'Decide later', cls: 'btn-ghost', onClick: closeModal }], { compare: true });
+  const box = document.getElementById('cmp');
+  let c;
+  try {
+    c = await api('/api/sync/compare?key=' + encodeURIComponent(d.key));
+  } catch (err) {
+    if (box.isConnected) box.innerHTML = `<div class="danger-banner">${ICO.danger}<div>${esc(err.message)}</div></div>`;
+    return;
+  }
+  if (!box.isConnected) return;
+  const readable = c.local.available && c.server.available;
+  const side = (name, sub, p) => `<section class="cmp-side"><h3>${name}</h3>
+    <p class="muted">${esc([readable ? plural(p.total, 'more message', 'more messages') : '', 'changed ' + fmtAgo(p.updated), sub].filter(Boolean).join(' · '))}</p>
+    <div class="chat-read" tabindex="0" aria-label="${name}">${messagesHTML(p, 'Nothing after the shared part.')}</div></section>`;
+  const intro = !readable ? 'This chat went on separately on two computers.'
+    : c.shared ? `The first ${plural(c.shared, 'message is', 'messages are')} the same. After that, the chat went on separately on two computers.`
+      : 'These two copies have no messages in common.';
+  showModal(d.title || 'Compare copies', `<p>${intro}</p>
+    <div class="cmp">${side('This computer', '', c.local)}${side('Your server', from, c.server)}</div>
+    <p class="muted">The copy you don’t pick isn’t lost: ${appClass(d.profile) === 'app-claude' ? 'this computer’s is kept under History, and the server’s stays in its older backup.' : 'you can bring it back from History or an older backup.'}</p>`, [
+    { label: 'Decide later', cls: 'btn-ghost', onClick: closeModal },
+    { label: 'Use server’s copy', cls: 'btn-secondary', onClick: () => resolveConflict(d, 'server') },
+    { label: 'Keep this computer’s', cls: 'btn-primary', onClick: () => resolveConflict(d, 'local') },
+  ], { compare: true, initialFocus: '.chat-read' });
+}
+
+function resolveConflict(d, choice) {
+  const local = choice === 'local';
+  runJobModal(local ? 'Keeping this computer’s copy' : 'Using the server’s copy', '/api/sync/resolve', { key: d.key, choice }, async () => {
+    closeModal();
+    notify(local ? 'Kept this computer’s copy.' : 'The server’s copy is in place. You can undo this in History.', 'ok');
+    await loadBackupSessions();
+    loadSyncStatus();
+  }, null, travelHTML(local, !local));
 }
 
 // ---- Folder Picker (Native OS dialog + built-in fallback)
@@ -1175,17 +1248,27 @@ function buildSessionRowElement(it, selectedSet, dom, withDelete) {
   sizeSpan.textContent = fmtSize(it.Size);
   meta.append(dateSpan, sizeSpan);
 
-  row.append(mainLbl, meta);
+  const tools = document.createElement('div');
+  tools.className = 'row-tools';
+  const readBtn = document.createElement('button');
+  readBtn.type = 'button';
+  readBtn.className = 'btn-row btn-read-row';
+  readBtn.dataset.readKey = it.Key;
+  readBtn.title = 'Read chat';
+  readBtn.setAttribute('aria-label', `Read chat ${it.Title}`);
+  readBtn.innerHTML = ICO.read;
+  tools.append(readBtn);
+  row.append(mainLbl, meta, tools);
 
   if (withDelete) {
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = `btn-del-row${isSel ? ' is-selected' : ''}`;
+    delBtn.className = 'btn-row btn-del-row';
     delBtn.dataset.delKey = it.Key;
     delBtn.title = 'Delete chat';
     delBtn.setAttribute('aria-label', `Delete chat ${it.Title}`);
     delBtn.innerHTML = ICO.trash;
-    row.appendChild(delBtn);
+    tools.append(delBtn);
     dom.sessDelBtns.set(it.Key, delBtn);
   }
 
@@ -1222,8 +1305,6 @@ function syncItemRowInPlace(key, dom, selectedSet) {
   if (row) row.classList.toggle('selected', isSel);
   const chk = dom.sessChks.get(key);
   if (chk && chk.checked !== isSel) chk.checked = isSel;
-  const delBtn = dom.sessDelBtns.get(key);
-  if (delBtn) delBtn.classList.toggle('is-selected', isSel);
 }
 
 function noiseLabel(reason) {
@@ -1441,6 +1522,11 @@ backupTreeWrapEl.addEventListener('change', e => {
 backupTreeWrapEl.addEventListener('click', e => {
   const target = e.target;
   if (!(target instanceof Element)) return;
+  const readBtn = target.closest('.btn-read-row');
+  if (readBtn) {
+    openChatPreview(backupSessionByKey.get(readBtn.dataset.readKey));
+    return;
+  }
   const delBtn = target.closest('.btn-del-row');
   if (delBtn) {
     e.stopPropagation();
@@ -2534,6 +2620,11 @@ restoreTreeWrapEl.addEventListener('change', e => {
 restoreTreeWrapEl.addEventListener('click', e => {
   const target = e.target;
   if (!(target instanceof Element)) return;
+  const readBtn = target.closest('.btn-read-row');
+  if (readBtn) {
+    openChatPreview(state.archiveSessions.find(s => s.Key === readBtn.dataset.readKey), state.currentArchive.path);
+    return;
+  }
   const groupRow = target.closest('.group-row');
   if (groupRow && groupRow.dataset.g) {
     if (target.closest('input[type="checkbox"]')) return;
@@ -3686,12 +3777,23 @@ function homeListHTML(id, title, rows) {
   return `<section class="home-list"><h2>${title}</h2><ul>${shown.join('')}</ul>${more}</section>`;
 }
 
+function homeBothRow(d) {
+  const meta = [d.project, appPretty(d.profile), d.source_host ? `also on ${d.source_host}` : ''].filter(Boolean).join(' · ');
+  return `<li class="is-both"><b>${esc(d.title || 'Untitled chat')}</b><button class="btn btn-sm btn-secondary" type="button" data-compare="${esc(d.key)}" aria-label="Compare copies of ${esc(d.title)}">Compare</button><span>${esc(meta)}</span></li>`;
+}
+
 function homeDiffRow(d, when, note = '') {
   const meta = [d.project, appPretty(d.profile), note].filter(Boolean).join(' · ');
   return `<li><b>${esc(d.title || 'Untitled chat')}</b><time title="${esc(fmtDate(when))}">${esc(fmtAgo(when))}</time><span>${esc(meta)}</span></li>`;
 }
 
 document.getElementById('homeLists').addEventListener('click', e => {
+  const cmp = e.target.closest('[data-compare]');
+  if (cmp) {
+    const d = (latestSyncStatus?.remote_newer || []).find(x => x.key === cmp.dataset.compare);
+    if (d) openCompare(d);
+    return;
+  }
   const btn = e.target.closest('[data-home-list]');
   if (!btn) return;
   const id = btn.dataset.homeList;
@@ -3743,8 +3845,9 @@ function renderHome() {
     return;
   }
   const running = new Set(st.running_apps || []);
-  const pull = (st.remote_newer || []).filter(d => !d.unencrypted);
-  const unencrypted = (st.remote_newer || []).length - pull.length;
+  const both = (st.remote_newer || []).filter(d => d.conflict);
+  const pull = (st.remote_newer || []).filter(d => !d.unencrypted && !d.conflict);
+  const unencrypted = (st.remote_newer || []).filter(d => d.unencrypted && !d.conflict).length;
   const bringIn = pull.filter(d => !d.needs_map && !running.has(d.profile));
   const waiting = pull.filter(d => !d.needs_map && running.has(d.profile));
   const needsFolder = pull.filter(d => d.needs_map);
@@ -3765,8 +3868,9 @@ function renderHome() {
   }
   const serverMeta = st.latest_backup_at ? `Last upload ${fmtAgo(st.latest_backup_at)}` : 'Nothing uploaded yet';
   const moving = up.length + bringIn.length;
-  if (moving || waiting.length || needsFolder.length) {
-    lists.innerHTML = homeListHTML('up', 'To upload', up.map(d => homeDiffRow(d, d.local_updated)))
+  if (moving || waiting.length || needsFolder.length || both.length) {
+    lists.innerHTML = homeListHTML('both', 'Changed on both computers', both.map(homeBothRow))
+      + homeListHTML('up', 'To upload', up.map(d => homeDiffRow(d, d.local_updated)))
       + homeListHTML('in', 'To bring in', [
         ...bringIn.map(d => homeDiffRow(d, d.remote_updated, d.source_host ? `from ${d.source_host}` : '')),
         ...waiting.map(d => homeDiffRow(d, d.remote_updated, 'waits until the app is closed')),
@@ -3775,6 +3879,8 @@ function renderHome() {
   }
   if (moving) {
     homeSet('moving', plural(moving, 'chat to sync', 'chats to sync'), '', homeSync, 'Sync now', { up: up.length, down: bringIn.length, serverMeta });
+  } else if (both.length) {
+    homeSet('synced', plural(both.length, 'chat needs you to pick a copy', 'chats need you to pick a copy'), 'It went on separately on two computers. Nothing has been replaced.', homeSync, 'Sync now', { serverMeta });
   } else if (waiting.length || needsFolder.length || unencrypted || st.locked_archives) {
     homeSet('synced', 'Some chats need your attention', '', homeSync, 'Sync now', { serverMeta });
   } else {
@@ -3798,7 +3904,7 @@ async function homeSync() {
   renderHome();
   if (!st.folder_live) return;
   const running = new Set(st.running_apps || []);
-  const bringIn = (st.remote_newer || []).filter(d => !d.unencrypted && !d.needs_map && !running.has(d.profile));
+  const bringIn = (st.remote_newer || []).filter(d => !d.unencrypted && !d.conflict && !d.needs_map && !running.has(d.profile));
   const up = st.local_newer || [];
   if (!bringIn.length && !up.length) {
     notify('Everything is already synced.', 'ok');
@@ -3819,10 +3925,13 @@ async function homeSync() {
         const done = [];
         if (res.pushed) done.push(`uploaded ${plural(res.pushed_sessions, 'chat', 'chats')}`);
         if (res.pulled_sessions) done.push(`brought in ${plural(res.pulled_sessions, 'chat', 'chats')}`);
-        const warn = (res.warnings && res.warnings.length)
-          ? `<details class="home-details"><summary>${plural(res.warnings.length, 'note', 'notes')}</summary><p class="muted">${res.warnings.map(esc).join('<br>')}</p></details>`
+        const both = (res.conflicts || []).length;
+        const pick = both ? `<div class="warn-banner">${ICO.warn}<div>${plural(both, 'chat', 'chats')} changed on both computers. This computer’s longer copy was kept. Use Compare on Home to pick one.</div></div>` : '';
+        const notes = (res.warnings || []).filter(w => !w.includes('changed on both computers'));
+        const warn = notes.length
+          ? `<details class="home-details"><summary>${plural(notes.length, 'note', 'notes')}</summary><p class="muted">${notes.map(esc).join('<br>')}</p></details>`
           : '';
-        showModal('Sync finished', `${DONE_MARK}<p>${done.length ? 'SessionBridge ' + esc(done.join(' and ')) + '.' : 'Nothing needed to change.'}</p>${warn}`,
+        showModal('Sync finished', `${both && !done.length ? '' : DONE_MARK}<p>${done.length ? 'SessionBridge ' + esc(done.join(' and ')) + '.' : 'Nothing needed to change.'}</p>${pick}${warn}`,
           [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
       }, null, travelHTML(up.length, bringIn.length));
     } },
