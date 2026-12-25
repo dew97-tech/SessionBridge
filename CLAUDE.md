@@ -15,7 +15,7 @@ $env:GOOS='linux'; go build -trimpath -ldflags "-s -w" -o dist\sessionbridge-lin
 
 Installed copy (what the launcher and auto-sync run): `go run ./cmd/sessionbridge update` from a clone on `main`, or build with `-ldflags "-s -w -X sessionbridge/internal/update.SourceDir=<clone>"` so the in-app updater can find the clone.
 
-Browser test of the main flows (needs Node with Playwright): `go test -tags browser -run TestBrowser ./internal/gui`. CI runs it in `.github/workflows/test.yml`.
+Browser test of the main flows and an accessibility scan (needs Node with Playwright; the scan needs axe-core): `go test -tags browser -run TestBrowser ./internal/gui`. CI runs it in `.github/workflows/test.yml`.
 
 Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windows.
 
@@ -34,6 +34,8 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 - **Transcript length** is counted from the archive itself while planning (`countTranscripts`), never trusted from the manifest, so the length guard also covers old archives.
 - **Restored files keep the archived modification time**, also after path rewriting. Sync compares those times.
 - **Changed on both computers:** sync keeps the longer local chat and records it in `state.json` (`sync_conflicts`). `ResolveConflict` (`internal/app/conflict.go`, `sessionbridge resolve KEY local|server`, Compare on Home) settles it.
+- **Deleting:** with `Keep` (the desktop app's default) files move next to the app's data like replaced files and a `kind: "delete"` journal undoes it, putting index rows back one by one, never a whole database. Without it the delete is permanent and needs `DELETE` typed. `state.json` `deleted` stops sync from bringing the same copy back.
+- **Clock:** `TestConnection` compares this computer's clock with the server's through a probe file. Sync warns beyond 2 minutes (`clockTolerance`).
 - **Conflict policies (`internal/restore/conflict.go`):** `smart` (default: SHA-256 identical skip + semantic UTC timestamp + turn/step-count guardrail), `keep-newer`, `keep-richer`, `skip-existing`, `prefer-archive`.
 - A kept Antigravity conversation also keeps its live row in `conversation_summaries.db`. Rows are upserted in one transaction per DB, and `DBSnapshots` are restored in reverse if a later DB or swap fails.
 - **Rollback (`internal/restore/rollback.go`):** `restore-<ts>.journal.json` tracks moves, newly added files, and `db_snapshots` for `sessionbridge rollback`.
@@ -69,7 +71,7 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 - No live restore of Claude Desktop or Claude Code has been run. Claude Desktop hosted the dev session, so it could not be closed.
 - Moving a conversation to a different project folder rewrites only paths under its original project folder; other absolute paths need a `pathmap` entry.
 - `phase0/` (Python spike) duplicates the path rules. Delete it after the Omarchy run.
-- The newer-copy check uses file times, so a wrong clock on one OS can pick the wrong copy unless it is shorter; the replaced file stays in quarantine.
+- The newer-copy check uses file times, so a wrong clock on one OS can pick the wrong copy unless it is shorter. Sync warns about the clock but does not stop; the replaced file stays in quarantine.
 - Reading and comparing chats covers Claude Code. For Antigravity it only reads the `transcript_full.jsonl` log, whose assistant `source` value is a guess, and says so when there is none.
 
 @AGENTS.md

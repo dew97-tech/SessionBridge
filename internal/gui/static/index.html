@@ -25,12 +25,12 @@
           <span>SessionBridge</span>
         </div>
         <nav class="nav-list" aria-label="Primary">
-          <button class="nav-item active" data-view="home" type="button" aria-current="page">Home</button>
-          <button class="nav-item" data-view="backup" type="button">Back up</button>
-          <button class="nav-item" data-view="restore" type="button">Restore</button>
-          <button class="nav-item" data-view="remote" type="button">Your server <span id="navServerDot" class="nav-dot hidden" aria-hidden="true"></span><span id="navServerState" class="sr-only"></span></button>
-          <button class="nav-item" data-view="history" type="button">History</button>
-          <button class="nav-item" data-view="settings" type="button">Settings</button>
+          <button class="nav-item active" data-view="home" type="button" aria-current="page"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.2L8 2.8l5.5 4.4V13a.8.8 0 01-.8.8H9.6V10H6.4v3.8H3.3a.8.8 0 01-.8-.8V7.2z"/></svg><span>Home</span></button>
+          <button class="nav-item" data-view="backup" type="button"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10.5V2.5M4.8 5.7L8 2.5l3.2 3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/></svg><span>Back up</span></button>
+          <button class="nav-item" data-view="restore" type="button"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.8 7.3L8 10.5l3.2-3.2M2.5 11.5v1.2a1 1 0 001 1h9a1 1 0 001-1v-1.2"/></svg><span>Restore</span></button>
+          <button class="nav-item" data-view="remote" type="button"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5h7.2a2.8 2.8 0 00.4-5.57A4.2 4.2 0 004 6.2a3.1 3.1 0 00.5 6.3z"/></svg><span class="nav-label"><span class="nav-wide">Your </span>server</span> <span id="navServerDot" class="nav-dot hidden" aria-hidden="true"></span><span id="navServerState" class="sr-only"></span></button>
+          <button class="nav-item" data-view="history" type="button"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 101.4-3.7M2.5 2.8v2.7h2.7M8 5v3.2l2.1 1.2"/></svg><span>History</span></button>
+          <button class="nav-item" data-view="settings" type="button"><svg class="ico nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.6" fill="var(--bg)"/><circle cx="10.5" cy="11.5" r="1.6" fill="var(--bg)"/></svg><span>Settings</span></button>
         </nav>
         <div class="sidebar-foot">
           <button id="updateBtn" class="btn btn-secondary hidden" type="button">
@@ -108,7 +108,7 @@
           <div class="view-header">
             <h1>Back up chats</h1>
             <div class="view-header-right">
-              <div id="backupKillBar" class="restore-kill-bar" aria-label="Force close running apps">
+              <div id="backupKillBar" class="restore-kill-bar" role="group" aria-label="Force close running apps">
                 <button id="backupKillClaudeCodeBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="claude-code" disabled>
                   <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
                   <span class="btn-label">Claude Code closed</span>
@@ -124,9 +124,9 @@
 
           <h2 class="section-heading">Chats on this computer</h2>
           <div class="toolbar">
-            <div id="backupAppChips" class="seg-group" role="tablist" aria-label="Filter by tool"></div>
+            <div id="backupAppChips" class="seg-group" role="group" aria-label="Filter by app"></div>
             <div class="toolbar-right">
-              <input id="backupSearch" type="search" placeholder="Search chats and projects" aria-label="Search chats">
+              <input id="backupSearch" type="search" placeholder="Search titles, projects, messages" aria-label="Search titles, projects and messages">
               <select id="backupSort" aria-label="Sort chats">
                 <option value="newest">Newest</option>
                 <option value="largest">Largest</option>
@@ -142,7 +142,7 @@
               </button>
               <button id="backupRescanBtn" class="btn btn-ghost" type="button">
                 <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
-                <span>Rescan</span>
+                <span class="btn-word">Rescan</span>
               </button>
             </div>
           </div>
@@ -245,13 +245,13 @@
         <section id="view-restore" class="view">
           <div class="view-header">
             <h1>Restore chats</h1>
-            <div class="seg-group" role="tablist" aria-label="Archive source">
-              <button id="srcLocalBtn" class="seg-btn active" type="button" role="tab" aria-selected="true">This computer</button>
-              <button id="srcRemoteBtn" class="seg-btn" type="button" role="tab" aria-selected="false">Your server</button>
+            <div class="seg-group" role="group" aria-label="Archive source">
+              <button id="srcLocalBtn" class="seg-btn active" type="button" aria-pressed="true">This computer</button>
+              <button id="srcRemoteBtn" class="seg-btn" type="button" aria-pressed="false">Your server</button>
             </div>
           </div>
 
-          <div class="stepper" id="restoreStepper" aria-label="Restore progress">
+          <div class="stepper" id="restoreStepper" role="group" aria-label="Restore steps">
             <span class="step-item active" data-step="restoreStepArchive"><span class="step-num">1</span>Backup</span>
             <span class="step-sep" aria-hidden="true"></span>
             <span class="step-item" data-step="restoreStepSessions"><span class="step-num">2</span>Chats</span>
@@ -288,7 +288,7 @@
             </div>
             <h2 class="section-heading">Choose chats</h2>
             <div class="toolbar">
-              <div id="restoreAppChips" class="seg-group" role="tablist" aria-label="Filter archive by tool"></div>
+              <div id="restoreAppChips" class="seg-group" role="group" aria-label="Filter by app"></div>
               <div class="toolbar-right">
                 <input id="restoreSearch" type="search" placeholder="Search chats in this backup" aria-label="Search chats in this backup">
                 <button id="restoreSelectAllBtn" class="btn btn-ghost" type="button">
@@ -357,7 +357,7 @@
                 <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
                 <span>Check again</span>
               </button>
-              <div id="restoreKillBar" class="restore-kill-bar" aria-label="Force close running apps">
+              <div id="restoreKillBar" class="restore-kill-bar" role="group" aria-label="Force close running apps">
                 <button id="killClaudeCodeBtn" class="btn btn-sm kill-app-btn is-closed" type="button" data-kill-profile="claude-code" disabled>
                   <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2.2v4.6M4.9 4a5.2 5.2 0 106.2 0"/></svg>
                   <span class="btn-label">Claude Code closed</span>
@@ -513,7 +513,7 @@
               </button>
             </div>
           </div>
-          <h2 class="section-heading">Restores you can undo</h2>
+          <h2 class="section-heading">What you can undo</h2>
           <div id="journalsList" class="panel table-panel"></div>
           <div class="section-head">
             <h2>Activity</h2>
@@ -534,16 +534,6 @@
               <span>Save settings</span>
             </button>
           </div>
-          <div class="section-head">
-            <h2>App</h2>
-          </div>
-          <div class="panel app-panel">
-            <p class="muted">Restart SessionBridge in a fresh window. Use this after changing settings, or if something looks stuck.</p>
-            <button id="relaunchBtn" class="btn btn-secondary" type="button">
-              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
-              <span>Relaunch</span>
-            </button>
-          </div>
           <h2 class="section-heading">Preferences</h2>
           <div class="panel">
             <div class="settings-row">
@@ -554,15 +544,16 @@
                 <button class="seg-btn" type="button" data-theme-id="dark">Dark</button>
               </div>
             </div>
+            <div class="settings-row">
+              <span class="field-label">Keyboard shortcuts</span>
+              <button id="shortcutsBtn" class="btn btn-ghost" type="button">Show shortcuts</button>
+            </div>
             <div class="form-grid">
               <label>Open with
                 <select id="prefUIMode">
                   <option value="gui">Desktop app</option>
                   <option value="tui">Terminal UI</option>
                 </select>
-              </label>
-              <label>Temporary folder for backups (optional)
-                <input type="text" id="prefTempDir" placeholder="Uses the backup folder">
               </label>
             </div>
           </div>
@@ -589,16 +580,8 @@
               </div>
             </div>
           </div>
-          <h2 class="section-heading">Where each app keeps its chats</h2>
-          <div id="rootsList" class="panel"></div>
           <div class="section-head">
-            <h2 class="heading-with-icon">
-              <span>Windows</span>
-              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/>
-              </svg>
-              <span>Linux matching folders</span>
-            </h2>
+            <h2>Matching folders on Windows and Linux</h2>
             <button id="syncPathMapBtn" class="btn btn-sm btn-secondary" type="button">
               <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/></svg>
               <span>Share with your server</span>
@@ -615,7 +598,11 @@
               </button>
             </div>
           </div>
-          <h2 class="section-heading">Backup presets</h2>
+          <details id="advancedSettings" class="advanced">
+            <summary><h2>Advanced</h2><span class="muted">App folders, presets, temporary folder, restart</span></summary>
+            <h2 class="section-heading">Where each app keeps its chats</h2>
+          <div id="rootsList" class="panel"></div>
+            <h2 class="section-heading">Backup presets</h2>
           <div class="panel">
             <div id="presetsList"></div>
             <div class="inline-add">
@@ -628,6 +615,23 @@
               </button>
             </div>
           </div>
+            <h2 class="section-heading">Temporary folder</h2>
+            <div class="panel form-grid">
+              <label>Temporary folder for backups (optional)
+                <input type="text" id="prefTempDir" placeholder="Uses the backup folder">
+              </label>
+            </div>
+            <div class="section-head">
+            <h2>Restart</h2>
+          </div>
+          <div class="panel app-panel">
+            <p class="muted">Restart SessionBridge in a fresh window. Use this after changing settings, or if something looks stuck.</p>
+            <button id="relaunchBtn" class="btn btn-secondary" type="button">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
+              <span>Relaunch</span>
+            </button>
+          </div>
+          </details>
         </section>
       </main>
   </div>

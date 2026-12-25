@@ -191,6 +191,14 @@ func All() []Profile {
 }
 
 // Get returns the named profile.
+// Label is the app's name as people know it.
+func (p Profile) Label() string {
+	return map[string]string{
+		"claude-desktop": "Claude Desktop", "claude-code": "Claude Code", "antigravity": "Antigravity",
+		"antigravity-ide": "Antigravity IDE", "antigravity-cli": "Antigravity CLI",
+	}[p.Name]
+}
+
 func Get(name string) (Profile, bool) {
 	for _, p := range All() {
 		if p.Name == name {

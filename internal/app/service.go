@@ -479,7 +479,7 @@ func (s *Service) ListLocalArchives(dest string) ([]LocalArchive, error) {
 }
 
 // AnnotateLocalArchivesWithVPS marks local archives that also have a matching
-// file in the configured HostTier VPC folder. Best-effort: if HostTier VPC is
+// file in the configured your server folder. Best-effort: if your server is
 // unconfigured, unreachable, or slow, list is returned unchanged.
 func (s *Service) AnnotateLocalArchivesWithVPS(ctx context.Context, list []LocalArchive) []LocalArchive {
 	if len(list) == 0 || s.Config().Remote.Host == "" {
@@ -519,7 +519,7 @@ func (s *Service) AnnotateLocalArchivesWithVPS(ctx context.Context, list []Local
 
 // DeleteLocalArchive removes a local backup archive (and its manifest sidecar)
 // within the configured archive folder, and optionally deletes the matching copy
-// on HostTier VPC.
+// on your server.
 func (s *Service) DeleteLocalArchive(ctx context.Context, req DeleteArchiveRequest) (*DeleteArchiveResult, error) {
 	if strings.TrimSpace(req.Path) == "" {
 		return nil, errors.New("archive path is required")
@@ -581,7 +581,7 @@ func (s *Service) DeleteLocalArchive(ctx context.Context, req DeleteArchiveReque
 					Status:  "error",
 					Error:   derr.Error(),
 				})
-				return res, fmt.Errorf("local archive removed, but HostTier VPC delete failed: %w", derr)
+				return res, fmt.Errorf("local archive removed, but your server delete failed: %w", derr)
 			}
 			res.RemoteDeleted = true
 			res.RemoteName = targetRemote
@@ -631,7 +631,7 @@ func (s *Service) VerifyArchive(archPath string, prog progress.Func) (*archive.M
 	return m, nil
 }
 
-// RunBackup performs a backup, optional auto-verify, and optional HostTier VPC upload.
+// RunBackup performs a backup, optional auto-verify, and optional your server upload.
 func (s *Service) RunBackup(ctx context.Context, req BackupRequest, prog progress.Func) (*BackupSummary, error) {
 	lock, err := config.AcquireLock(filepath.Dir(s.cfgPath))
 	if err != nil {
@@ -998,7 +998,7 @@ func (s *Service) remoteClient() (*remote.Client, error) {
 	return remote.NewClient(cfg, sec, kp)
 }
 
-// RemoteTest verifies HostTier VPC SSH/SFTP connectivity.
+// RemoteTest verifies your server SSH/SFTP connectivity.
 func (s *Service) RemoteTest(ctx context.Context) (*remote.TestResult, error) {
 	c, err := s.remoteClient()
 	if err != nil {
@@ -1007,7 +1007,7 @@ func (s *Service) RemoteTest(ctx context.Context) (*remote.TestResult, error) {
 	return c.TestConnection(ctx)
 }
 
-// RemoteList lists archives on the HostTier VPC shared folder.
+// RemoteList lists archives on the your server shared folder.
 func (s *Service) RemoteList(ctx context.Context) ([]remote.RemoteArchive, error) {
 	c, err := s.remoteClient()
 	if err != nil {
@@ -1026,7 +1026,7 @@ func (s *Service) RemoteList(ctx context.Context) ([]remote.RemoteArchive, error
 	return rem, err
 }
 
-// RemoteUpload uploads an existing local archive to the HostTier VPC.
+// RemoteUpload uploads an existing local archive to the your server.
 func (s *Service) RemoteUpload(ctx context.Context, localPath string, prog progress.Func) (string, error) {
 	c, err := s.remoteClient()
 	if err != nil {
@@ -1081,7 +1081,7 @@ func (s *Service) RemoteDownload(ctx context.Context, remoteName string, allowPl
 	return localPath, err
 }
 
-// RemoteDelete deletes an archive from the HostTier VPC shared folder.
+// RemoteDelete deletes an archive from the your server shared folder.
 func (s *Service) RemoteDelete(ctx context.Context, remoteName string) error {
 	c, err := s.remoteClient()
 	if err != nil {

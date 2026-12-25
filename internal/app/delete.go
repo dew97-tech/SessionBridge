@@ -3,15 +3,19 @@ package app
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"time"
 
 	"sessionbridge/internal/catalog"
 	"sessionbridge/internal/config"
 	"sessionbridge/internal/profile"
 	"sessionbridge/internal/progress"
+	"sessionbridge/internal/restore"
 	"sessionbridge/internal/sqlitesnap"
 )
 
@@ -27,7 +31,8 @@ type DeleteSessionsRequest struct {
 	Keys        []string      `json:"keys"`
 	ConfirmStep int           `json:"confirm_step"`
 	ConfirmText string        `json:"confirm_text"`
-	Progress    progress.Func `json:"-"` // optional: one event per session, for the GUI progress bar
+	Keep        bool          `json:"keep"` // set the files aside so History can undo it; needs no typed confirmation
+	Progress    progress.Func `json:"-"`    // optional: one event per session, for the GUI progress bar
 }
 
 // DeleteSessionResult summarizes a completed session deletion.
@@ -47,6 +52,7 @@ type DeleteSessionsResult struct {
 	FilesRemoved  int                   `json:"files_removed"`
 	DBRowsRemoved int                   `json:"db_rows_removed"`
 	Warnings      []string              `json:"warnings,omitempty"`
+	Journal       string                `json:"journal,omitempty"` // undo record, when Keep was set
 }
 
 // DeleteSession permanently deletes one conversation/session and its local metadata.
@@ -75,7 +81,7 @@ func (s *Service) DeleteSession(req DeleteSessionRequest) (*DeleteSessionResult,
 // It enforces double-confirmation (ConfirmStep == 2 and ConfirmText == "DELETE"), checks all
 // touched profiles for running processes before removing anything, and logs a single history entry.
 func (s *Service) DeleteSessions(req DeleteSessionsRequest) (*DeleteSessionsResult, error) {
-	if req.ConfirmStep != 2 || strings.TrimSpace(req.ConfirmText) != "DELETE" {
+	if !req.Keep && (req.ConfirmStep != 2 || strings.TrimSpace(req.ConfirmText) != "DELETE") {
 		return nil, errors.New("deletion cancelled: second-step confirmation requires typing DELETE")
 	}
 
@@ -165,6 +171,22 @@ func (s *Service) DeleteSessions(req DeleteSessionsRequest) (*DeleteSessionsResu
 	for _, mk := range missing {
 		batch.Warnings = append(batch.Warnings, fmt.Sprintf("session already absent from disk: %s", mk))
 	}
+	if req.Keep {
+		var profs []string
+		for p := range touchedProfiles {
+			profs = append(profs, p)
+		}
+		sort.Strings(profs)
+		title := targets[0].Title
+		if len(targets) > 1 {
+			title = fmt.Sprintf("%s and %d more", title, len(targets)-1)
+		}
+		items, rows := trashItems(targets, rootDirs)
+		if batch.Journal, err = restore.Trash(items, rows, profs, title, filepath.Join(cfg.Dest, "pre-restore")); err != nil {
+			return nil, err
+		}
+	}
+	s.rememberDeleted(targets)
 	profSet := map[string]bool{}
 	var profList []string
 	for i, target := range targets {
@@ -192,9 +214,68 @@ func (s *Service) DeleteSessions(req DeleteSessionsRequest) (*DeleteSessionsResu
 		Profiles: profList,
 		Archive:  archiveLabel,
 		Counts:   config.HistoryCounts{Removed: batch.FilesRemoved},
+		Journal:  batch.Journal,
 		Status:   "ok",
 	})
 	return batch, nil
+}
+
+// trashItems lists what belongs to the chats: whole folders first, then their single files.
+func trashItems(targets []*catalog.Session, rootDirs map[string]string) (items []restore.TrashItem, rows []restore.IndexRow) {
+	for _, t := range targets {
+		root := func(id string) string { return rootDirs[t.Profile+"/"+id] }
+		add := func(dir, id, path string) {
+			if isInsideRoot(dir, path) {
+				items = append(items, restore.TrashItem{RootDir: dir, RootKey: t.Profile + "-" + id, Path: path})
+			}
+		}
+		switch {
+		case t.Profile == "claude-code" && t.PrimaryPath != "":
+			if strings.HasPrefix(t.ID, "memory:") {
+				add(root("home"), "home", t.PrimaryPath)
+			} else {
+				add(root("home"), "home", filepath.Join(filepath.Dir(t.PrimaryPath), t.ID))
+			}
+		case strings.HasPrefix(t.Profile, "antigravity") && root("data") != "":
+			add(root("data"), "data", filepath.Join(root("data"), "brain", t.ID))
+			sdb := filepath.Join(root("data"), "conversation_summaries.db")
+			if live, err := sqlitesnap.ReadRows(sdb, "conversation_summaries", "conversation_id"); err == nil && live[t.ID] != nil {
+				rows = append(rows, restore.IndexRow{DB: sdb, Table: "conversation_summaries", Row: live[t.ID]})
+			}
+		}
+		for _, f := range t.Files {
+			dir := rootDirs[f.Profile+"/"+f.Root]
+			if !isInsideRoot(dir, f.Abs) {
+				continue
+			}
+			paths := []string{f.Abs}
+			if strings.HasSuffix(f.Abs, ".db") {
+				for _, suf := range sqlitesnap.Sidecars {
+					paths = append(paths, f.Abs+suf)
+				}
+			}
+			for _, p := range paths {
+				items = append(items, restore.TrashItem{RootDir: dir, RootKey: f.Profile + "-" + f.Root, Path: p})
+			}
+		}
+	}
+	return items, rows
+}
+
+// rememberDeleted keeps sync from bringing back what was just deleted here.
+func (s *Service) rememberDeleted(targets []*catalog.Session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := maps.Clone(s.state.Deleted)
+	if m == nil {
+		m = map[string]time.Time{}
+	}
+	now := time.Now().UTC()
+	for _, t := range targets {
+		m[t.Key] = now
+	}
+	s.state.Deleted = m
+	_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
 }
 
 func deleteSessionTarget(target *catalog.Session, rootDirs map[string]string) *DeleteSessionResult {

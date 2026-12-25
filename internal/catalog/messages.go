@@ -30,15 +30,27 @@ func IsTranscript(archivePath, id string) bool {
 // ReadMessages returns what the person and the assistant wrote. Tool calls, tool output, subagent
 // turns and harness notes are left out; lines it does not understand are skipped.
 func ReadMessages(src io.Reader) []Message {
-	r := bufio.NewReaderSize(src, 1<<20)
 	out := []Message{}
+	EachMessage(src, func(m Message) bool {
+		if t := []rune(m.Text); len(t) > maxMessageText {
+			m.Text = string(t[:maxMessageText]) + "…"
+		}
+		out = append(out, m)
+		return true
+	})
+	return out
+}
+
+// EachMessage calls fn with every full message, in order, until fn returns false.
+func EachMessage(src io.Reader, fn func(Message) bool) {
+	r := bufio.NewReaderSize(src, 1<<20)
 	for {
 		line, err := r.ReadBytes('\n')
-		if m, ok := parseMessage(line); ok {
-			out = append(out, m)
+		if m, ok := parseMessage(line); ok && !fn(m) {
+			return
 		}
 		if err != nil {
-			return out
+			return
 		}
 	}
 }
@@ -70,9 +82,6 @@ func parseMessage(line []byte) (Message, bool) {
 	m.Text = strings.TrimSpace(m.Text)
 	if m.Text == "" {
 		return Message{}, false
-	}
-	if t := []rune(m.Text); len(t) > maxMessageText {
-		m.Text = string(t[:maxMessageText]) + "…"
 	}
 	return m, true
 }

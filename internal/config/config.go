@@ -45,7 +45,7 @@ type Preset struct {
 	OnConflict string   `json:"on_conflict,omitempty"`
 }
 
-// RemoteConfig holds non-secret settings for HostTier VPC SFTP sync.
+// RemoteConfig holds non-secret settings for server (SFTP) sync.
 type RemoteConfig struct {
 	Enabled   bool   `json:"enabled"`
 	Provider  string `json:"provider"`  // default "HOSTTIER"
@@ -114,6 +114,8 @@ type State struct {
 	VerifiedArchives map[string]time.Time `json:"verified_archives,omitempty"`
 	// SyncConflicts are chats that changed on two computers and wait for the user to pick a copy, by session key.
 	SyncConflicts map[string]SyncConflict `json:"sync_conflicts,omitempty"`
+	// Deleted says when chats were deleted on this computer, so sync does not bring the same copy back.
+	Deleted map[string]time.Time `json:"deleted,omitempty"`
 }
 
 // SyncConflict remembers which server copy a sync refused to put over a longer local chat.

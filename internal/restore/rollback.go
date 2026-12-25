@@ -34,6 +34,9 @@ type Journal struct {
 	Moves        []move       `json:"moves,omitempty"`
 	Added        []string     `json:"added,omitempty"`
 	DBSnapshots  []DBSnapshot `json:"db_snapshots,omitempty"`
+	Kind         string       `json:"kind,omitempty"`  // "" for a restore, KindDelete for deleted chats
+	Title        string       `json:"title,omitempty"` // what was deleted, for people
+	Rows         []IndexRow   `json:"rows,omitempty"`  // index rows to put back, one by one
 }
 
 // JournalSummary describes an available restore journal for UI listing.
@@ -41,6 +44,8 @@ type JournalSummary struct {
 	Path       string    `json:"path"`
 	Timestamp  time.Time `json:"timestamp"`
 	Archive    string    `json:"archive"`
+	Kind       string    `json:"kind,omitempty"`
+	Title      string    `json:"title,omitempty"`
 	Moves      int       `json:"moves"`
 	Added      int       `json:"added"`
 	DBRestores int       `json:"db_restores"`
@@ -78,7 +83,12 @@ func ListJournals(safetyDest string) ([]JournalSummary, error) {
 				ts = st.ModTime().UTC()
 			}
 		}
+		if j.Kind == KindDelete && !j.recoverable() {
+			continue // its undo files were cleared
+		}
 		out = append(out, JournalSummary{
+			Kind:       j.Kind,
+			Title:      j.Title,
 			Path:       p,
 			Timestamp:  ts,
 			Archive:    j.Archive,
@@ -145,6 +155,10 @@ func Rollback(journalPath string, yes bool, procs proc.Lister, prog progress.Fun
 		fmt.Fprintf(log, "rollback dry run for %s:\n  restore %d database snapshot(s)\n  reverse %d file move(s)\n  move aside %d newly added file(s)\n",
 			journalPath, res.DBsRestored, res.MovesUndone, res.AddedMoved)
 		return res, nil
+	}
+
+	if j.Kind == KindDelete {
+		return res, undelete(journalPath, j, res)
 	}
 
 	ts := time.Now().UTC().Format("20060102T150405Z")

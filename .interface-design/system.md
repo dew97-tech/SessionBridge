@@ -8,4 +8,6 @@ Direction: **Crossing**. The app moves chats between two banks (this computer, y
 - **Type:** Schibsted Grotesk; IBM Plex Mono for paths and file names only. 12, 13, 14, 16, 20, 26, 34px. Its tabular commas are wide, so `tabular-nums` goes on counts, not on dates.
 - **Spacing:** 4px steps. Controls 34px high, 44px on touch. Radius 6, 8, 12; dialogs 16.
 - **Motion:** 150ms for colour and press (scale 0.96), 250ms for popovers, dialogs, sliding markers and groups, 400ms for the crossing lines. Closing is faster than opening. Home's staged entrance plays once per launch; other pages fade in 180ms. Chats travel between the banks only while a sync runs. On phones dialogs are bottom sheets (350ms). Anything a person can reverse uses a transition or `slideGroup`, not keyframes. Reduced motion turns all of it off.
+- **Phone:** brand and running apps on top, the six pages as a tab bar at the bottom. Lists start within the first screen.
+- **Structure:** a row that opens is a real button beside a real checkbox. Filters are `aria-pressed` buttons, not tabs. A closed drawer is `inert`. The browser test fails on any axe violation.
 - **Words:** sentence case. "Chat" and "backup", not "session" and "archive". Say what happens next.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,14 +22,14 @@ import (
 
 const syncTimeSkew = 2 * time.Second
 
-// SyncPathMapResult reports the outcome of merging local PathMap entries with HostTier VPC.
+// SyncPathMapResult reports the outcome of merging local PathMap entries with your server.
 type SyncPathMapResult struct {
 	Pairs       pathmap.Map `json:"pairs"`
 	AddedLocal  int         `json:"added_local"`
 	AddedRemote int         `json:"added_remote"`
 }
 
-// SyncSessionDiff describes one session that differs between the local machine and HostTier VPC.
+// SyncSessionDiff describes one session that differs between the local machine and your server.
 type SyncSessionDiff struct {
 	Key           string    `json:"key"`
 	Profile       string    `json:"profile"`
@@ -48,7 +49,7 @@ type SyncSessionDiff struct {
 	Conflict      bool      `json:"conflict,omitempty"` // changed on both computers; waits for ResolveConflict
 }
 
-// SyncStatus summarizes how local conversations compare against archives stored on HostTier VPC.
+// SyncStatus summarizes how local conversations compare against archives stored on your server.
 type SyncStatus struct {
 	Configured     bool              `json:"configured"`
 	RemoteHost     string            `json:"remote_host,omitempty"`
@@ -69,6 +70,7 @@ type SyncStatus struct {
 	LocalNewer     []SyncSessionDiff `json:"local_newer,omitempty"`
 	RunningApps    []string          `json:"running_apps,omitempty"`
 	PathMapPairs   int               `json:"pathmap_pairs"`
+	ClockAhead     int64             `json:"clock_ahead,omitempty"` // seconds, set only when far enough off to matter
 	Error          string            `json:"error,omitempty"`
 }
 
@@ -77,6 +79,7 @@ type SyncRequest struct {
 	Pull     bool              `json:"pull"`
 	Push     bool              `json:"push"`
 	Sessions []string          `json:"sessions,omitempty"`
+	Only     []string          `json:"only,omitempty"` // limit both directions to these chats
 	Targets  map[string]string `json:"targets,omitempty"`
 	DryRun   bool              `json:"dry_run,omitempty"`
 }
@@ -142,7 +145,7 @@ func MergePathMaps(local, rem pathmap.Map) (merged pathmap.Map, addedFromRemote 
 	return merged, addedFromRemote
 }
 
-// SyncPathMap merges shared-pathmap.json on HostTier VPC with local config.json PathMap.
+// SyncPathMap merges shared-pathmap.json on your server with local config.json PathMap.
 func (s *Service) SyncPathMap(ctx context.Context) (*SyncPathMapResult, error) {
 	c, err := s.remoteClient()
 	if err != nil {
@@ -173,6 +176,10 @@ func (s *Service) SyncPathMap(ctx context.Context) (*SyncPathMapResult, error) {
 	}, nil
 }
 
+// clockTolerance is how many seconds a computer's clock may be off before sync warns. Sync picks
+// the newer copy by time, so a wrong clock can pick the wrong one.
+const clockTolerance = 120
+
 type remoteLatest struct {
 	entry      archive.SessionEntry
 	archive    string
@@ -180,7 +187,7 @@ type remoteLatest struct {
 	sourceHost string
 }
 
-// RenameRemoteFolder renames the remote backup directory on HostTier VPC and saves the new path in config.json.
+// RenameRemoteFolder renames the remote backup directory on your server and saves the new path in config.json.
 func (s *Service) RenameRemoteFolder(ctx context.Context, newDir string) (string, error) {
 	c, err := s.remoteClient()
 	if err != nil {
@@ -206,7 +213,7 @@ func (s *Service) RenameRemoteFolder(ctx context.Context, newDir string) (string
 	return renamed, nil
 }
 
-// SyncStatus compares local sessions against the newest copies indexed in HostTier VPC archives.
+// SyncStatus compares local sessions against the newest copies indexed in your server archives.
 func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 	cfg := s.Config()
 	st := &SyncStatus{
@@ -230,6 +237,9 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 	st.FolderLive = true
 	st.FolderWritable = tr.Writable
 	st.LatencyMs = tr.LatencyMs
+	if tr.Writable && (tr.ClockAhead > clockTolerance || tr.ClockAhead < -clockTolerance) {
+		st.ClockAhead = tr.ClockAhead
+	}
 	if tr.RemoteDir != "" {
 		st.RemoteDir = tr.RemoteDir
 	}
@@ -298,10 +308,14 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 	}
 
 	known := s.syncConflicts()
+	deleted := s.State().Deleted
 	pullProfs := map[string]bool{}
 	addPull := func(key string, rl remoteLatest, unencrypted bool) {
 		loc, ok := localByKey[key]
 		if !ok || rl.entry.Updated.After(loc.Updated.Add(syncTimeSkew)) {
+			if at, gone := deleted[key]; gone && !ok && !rl.entry.Updated.After(at) {
+				return // deleted here on purpose
+			}
 			c, conflict := known[key]
 			conflict = conflict && ok && c.RemoteUpdated.Equal(rl.entry.Updated)
 			if conflict && c.Kept {
@@ -415,13 +429,21 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 		}
 	}
 
-	progress.Emit(prog, progress.Event{Stage: "Checking", Label: "Comparing local and VPC sessions"})
+	progress.Emit(prog, progress.Event{Stage: "Checking", Label: "Comparing chats here and on the server"})
 	st, err := s.SyncStatus(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !st.Configured && s.Config().Remote.Host == "" {
-		return nil, errors.New("HostTier VPC is not configured")
+		return nil, errors.New("no server is configured")
+	}
+	if len(req.Only) > 0 {
+		skip := func(d SyncSessionDiff) bool { return !slices.Contains(req.Only, d.Key) }
+		st.RemoteNewer = slices.DeleteFunc(st.RemoteNewer, skip)
+		st.LocalNewer = slices.DeleteFunc(st.LocalNewer, skip)
+	}
+	if st.ClockAhead != 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("this computer's clock differs from the server's by %s, so sync may misjudge which copy is newer", time.Duration(st.ClockAhead)*time.Second))
 	}
 	res.StatusBefore = st
 	if st.LockedArchives > 0 {

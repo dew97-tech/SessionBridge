@@ -11,13 +11,13 @@ import (
 
 // Colours are ANSI-256 numbers; lipgloss degrades them on terminals with fewer colours.
 var (
-	stOn     = lipgloss.NewStyle().Foreground(lipgloss.Color("#45c985")).Bold(true)
-	stPart   = lipgloss.NewStyle().Foreground(lipgloss.Color("#e6aa3e")).Bold(true)
-	stOK     = lipgloss.NewStyle().Foreground(lipgloss.Color("#45c985"))
-	stArt    = lipgloss.NewStyle().Foreground(lipgloss.Color("#5fd4c4"))
-	stKey    = lipgloss.NewStyle().Foreground(lipgloss.Color("#5fd4c4")).Bold(true)
-	stFilled = lipgloss.NewStyle().Foreground(lipgloss.Color("#45c985"))
-	stChipOn = lipgloss.NewStyle().Foreground(lipgloss.Color("16")).Background(lipgloss.Color("#5fd4c4")).Bold(true).Padding(0, 1)
+	stOn     = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1b6640", Dark: "#7fcf9d"}).Bold(true)
+	stPart   = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#725000", Dark: "#e6c15c"}).Bold(true)
+	stOK     = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1b6640", Dark: "#7fcf9d"})
+	stArt    = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#bd3d0b", Dark: "#f0703a"})
+	stKey    = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#bd3d0b", Dark: "#f0703a"}).Bold(true)
+	stFilled = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1b6640", Dark: "#7fcf9d"})
+	stChipOn = lipgloss.NewStyle().Foreground(lipgloss.Color("16")).Background(lipgloss.Color("#f0703a")).Bold(true).Padding(0, 1)
 	stChip   = lipgloss.NewStyle().Faint(true).Padding(0, 1)
 )
 
@@ -51,16 +51,8 @@ func (m model) banner() string {
 	return b.String()
 }
 
-// appStyle colours an app name: orange for Claude, blue for Antigravity.
-func appStyle(name string) lipgloss.Style {
-	switch {
-	case strings.HasPrefix(name, "Claude"):
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("#f29b56")).Bold(true)
-	case strings.HasPrefix(name, "Antigravity"):
-		return lipgloss.NewStyle().Foreground(lipgloss.Color("#73b4ff")).Bold(true)
-	}
-	return stGroup
-}
+// appStyle marks an app name by weight only: the accent colour is kept for keys and the current choice.
+func appStyle(string) lipgloss.Style { return stGroup }
 
 // paintBox colours the first "[x]" / "[-]" checkbox in s.
 func paintBox(s string) string {
@@ -154,4 +146,11 @@ func (m model) working() string {
 // emptyArt is a small empty-box drawing with a message beside it.
 func emptyArt(msg, hint string) string {
 	return stDim.Render("\n   ┌─────────┐\n   │  ·   ·  │   ") + msg + stDim.Render("\n   │    ‿    │\n   └─────────┘   "+hint) + "\n"
+}
+
+func chats(n int) string {
+	if n == 1 {
+		return "1 chat"
+	}
+	return fmt.Sprintf("%d chats", n)
 }

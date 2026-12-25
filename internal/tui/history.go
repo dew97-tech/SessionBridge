@@ -58,14 +58,14 @@ func (m model) keyHistory(s string) (tea.Model, tea.Cmd) {
 		m.pendingOp = "rollback"
 		m.pendingTarget = jPath
 		m.phase = phWorking
-		m.text = "checking rollback plan…"
+		m.text = "checking what can be undone…"
 		m.started = time.Now()
 		return m, tea.Batch(tick(), func() tea.Msg {
 			res, err := m.svc.Rollback(jPath, false, nil)
 			if err != nil {
 				return doneMsg{err: err}
 			}
-			body := fmt.Sprintf("Rollback preview:\n  Journal: %s\n  Moves to undo: %d\n  Added files to move aside: %d\n  DB snapshots to restore: %d\n\nProceed with rollback? [y/n]",
+			body := fmt.Sprintf("Undo %s?\n  Files to put back: %d\n  Added files to set aside: %d\n  App indexes to restore: %d\n\nUndo it? [y/n]",
 				filepath.Base(res.Journal), res.MovesUndone, res.AddedMoved, res.DBsRestored)
 			return doneMsg{text: body, next: phConfirm}
 		})
@@ -75,7 +75,7 @@ func (m model) keyHistory(s string) (tea.Model, tea.Cmd) {
 		}
 		m.pendingOp = "clean"
 		m.phase = phWorking
-		m.text = "scanning old quarantine folders…"
+		m.text = "looking for old undo files…"
 		m.started = time.Now()
 		return m, tea.Batch(tick(), func() tea.Msg {
 			res, err := m.svc.CleanLeftovers(7*24*time.Hour, false)
@@ -83,7 +83,7 @@ func (m model) keyHistory(s string) (tea.Model, tea.Cmd) {
 				return doneMsg{err: err}
 			}
 			if len(res.Items) == 0 {
-				return doneMsg{text: "No quarantine folders or pre-restore archives older than 7 days.\n\nPress any key.", next: phResult}
+				return doneMsg{text: "No undo files older than 7 days.\n\nPress any key.", next: phResult}
 			}
 			body := fmt.Sprintf("Found %d item(s) older than 7 days (%s total).\nDelete them permanently? [y/n]", len(res.Items), human(res.TotalBytes))
 			return doneMsg{text: body, next: phConfirm}
@@ -94,7 +94,7 @@ func (m model) keyHistory(s string) (tea.Model, tea.Cmd) {
 
 func (m model) viewHistory() string {
 	if len(m.history) == 0 {
-		return emptyArt("no operation history yet", "backups, restores, and verifications appear here")
+		return emptyArt("nothing here yet", "backups, restores and checks appear here")
 	}
 	var b strings.Builder
 	h := m.listHeight()

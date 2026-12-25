@@ -143,6 +143,14 @@ func TestSFTPUploadListDownloadAndDelete(t *testing.T) {
 	if err != nil || !tr.Writable || tr.Fingerprint == "" {
 		t.Fatalf("TestConnection failed: %+v %v", tr, err)
 	}
+	if tr.ClockAhead > 2 || tr.ClockAhead < -2 {
+		t.Fatalf("same clock, but ClockAhead = %d", tr.ClockAhead)
+	}
+	localNow = func() time.Time { return time.Now().Add(-time.Hour) }
+	defer func() { localNow = time.Now }()
+	if tr, err := c.TestConnection(ctx); err != nil || tr.ClockAhead > -3590 || tr.ClockAhead < -3610 {
+		t.Fatalf("clock an hour behind not noticed: %+v %v", tr, err)
+	}
 
 	if _, err := c.Upload(ctx, archPath, nil); err != nil {
 		t.Fatal(err)

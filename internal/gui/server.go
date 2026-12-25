@@ -270,6 +270,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/sync/compare", s.auth(s.handleSyncCompare))
 	mux.HandleFunc("/api/sync/resolve", s.auth(s.post(s.handleSyncResolve)))
 	mux.HandleFunc("/api/chat/preview", s.auth(s.handleChatPreview))
+	mux.HandleFunc("/api/chat/search", s.auth(s.handleChatSearch))
 	mux.HandleFunc("/api/autosync", s.auth(s.handleAutoSync))
 	mux.HandleFunc("/api/presets", s.auth(s.post(s.handlePresets)))
 	mux.HandleFunc("/api/presets/run", s.auth(s.post(s.handleRunPreset)))
@@ -986,6 +987,17 @@ func (s *server) handleSyncResolve(w http.ResponseWriter, r *http.Request) {
 		return map[string]string{"choice": req.Choice}, s.svc.ResolveConflict(ctx, req.Key, req.Choice, prog)
 	})
 	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": id})
+}
+
+func (s *server) handleChatSearch(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+	defer cancel()
+	hits, err := s.svc.SearchChats(ctx, r.URL.Query().Get("q"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hits": hits})
 }
 
 func (s *server) handleChatPreview(w http.ResponseWriter, r *http.Request) {

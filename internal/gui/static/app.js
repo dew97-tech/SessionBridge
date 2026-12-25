@@ -730,7 +730,7 @@ document.addEventListener('keydown', e => {
 function runJobModal(title, endpoint, payload, onSuccess, onError, figure = '') {
   showModal(title, `
     ${figure}
-    <div id="jobStage" class="muted">Starting…</div>
+    <div id="jobStage" class="muted" role="status">Starting…</div>
     <div class="progress-track"><div id="jobBar" class="progress-fill is-active"></div></div>
     <div id="jobDetail" class="muted mono num"></div>
   `, []);
@@ -956,8 +956,8 @@ function promptDeleteStep1(input) {
     .join(', ');
 
   const title = isBatch
-    ? `Delete ${sessions.length} chats (step 1 of 2)`
-    : 'Delete chat (step 1 of 2)';
+    ? `Delete ${sessions.length} chats?`
+    : 'Delete this chat?';
 
   let dossierRows = '';
   if (!isBatch) {
@@ -986,17 +986,21 @@ function promptDeleteStep1(input) {
     `;
   }
 
-  const warnText = isBatch
-    ? `You are about to permanently remove <strong>${sessions.length} chats</strong> from this computer.`
-    : `You are about to permanently remove this <strong>${esc(appPretty(sessions[0].Profile))}</strong> chat from this computer.`;
-
+  const many = sessions.length > 1;
   showModal(title, `
-    <div class="warn-banner">${ICO.warn}<div>${warnText}</div></div>
     <table class="meta-table"><tbody>${dossierRows}</tbody></table>
+    <p>${many ? 'They are' : 'It is'} kept aside, so you can undo this in History until you clear your undo files.</p>
+    <label class="check-inline"><input type="checkbox" id="deleteForGood"> Delete for good instead, with no undo</label>
   `, [
     { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
-    { label: 'Continue', cls: 'btn-danger', onClick: () => promptDeleteStep2(sessions) },
-  ]);
+    { label: many ? `Delete ${sessions.length} chats` : 'Delete chat', id: 'deleteStep1Btn', cls: 'btn-danger', onClick: () => {
+      if (document.getElementById('deleteForGood').checked) promptDeleteStep2(sessions);
+      else executeDeleteSessions(sessions, true);
+    } },
+  ], { initialFocus: '#modalCloseBtn' });
+  document.getElementById('deleteForGood').onchange = e => {
+    document.getElementById('deleteStep1Btn').textContent = e.target.checked ? 'Continue' : (many ? `Delete ${sessions.length} chats` : 'Delete chat');
+  };
 }
 
 function promptDeleteStep2(input) {
@@ -1006,8 +1010,8 @@ function promptDeleteStep2(input) {
   const toolsList = Array.from(sum.toolCounts.keys()).map(appPretty).join(', ');
 
   const title = isBatch
-    ? `Delete ${sessions.length} chats for good? (step 2 of 2)`
-    : 'Delete this chat for good? (step 2 of 2)';
+    ? `Delete ${sessions.length} chats for good?`
+    : 'Delete this chat for good?';
 
   const summaryPara = isBatch
     ? `Deleting <strong>${sessions.length} chats</strong> across <strong>${esc(toolsList)}</strong> (${fmtSize(sum.totalBytes)} total).`
@@ -1047,16 +1051,15 @@ function promptDeleteStep2(input) {
 // Hold the finished bar briefly so a fast delete still reads as done, not as a flicker.
 const DELETE_DONE_HOLD_MS = 600;
 
-function executeDeleteSessions(sessions) {
+function executeDeleteSessions(sessions, keep = false) {
   const keys = sessions.map(s => s.Key);
   const title = sessions.length === 1 ? 'Deleting chat' : `Deleting ${sessions.length} chats`;
-  runJobModal(title, '/api/sessions/delete-batch', { keys, confirm_step: 2, confirm_text: 'DELETE' }, res => {
+  runJobModal(title, '/api/sessions/delete-batch', keep ? { keys, keep } : { keys, confirm_step: 2, confirm_text: 'DELETE' }, res => {
     for (const k of keys) state.backupSelected.delete(k);
     const deleted = (res && res.deleted) || [];
-    const counts = `${res.files_removed} file(s)${res.db_rows_removed ? ', ' + res.db_rows_removed + ' index row(s)' : ''}`;
     const msg = deleted.length === 1
-      ? `Deleted "${deleted[0].title}" (${counts}).`
-      : `Deleted ${deleted.length || keys.length} chats (${counts}).`;
+      ? `Deleted “${deleted[0].title}”.${keep ? ' You can undo this in History.' : ''}`
+      : `Deleted ${deleted.length || keys.length} chats.${keep ? ' You can undo this in History.' : ''}`;
     const warnings = (res && res.warnings) || [];
     setTimeout(async () => {
       closeModal();
@@ -1131,7 +1134,7 @@ function renderAppChips(containerId, active, onChange) {
   const present = new Set((containerId === 'backupAppChips' ? state.backupSessions : state.archiveSessions).map(s => s.Profile));
   el.innerHTML = apps.filter(([k]) => !k || k === active || present.has(k)).map(([k, lbl]) => {
     const isAct = active === k;
-    return `<button class="seg-btn ${isAct ? 'active' : ''}" type="button" role="tab" aria-selected="${isAct}" data-app="${k}">${lbl}</button>`;
+    return `<button class="seg-btn ${isAct ? 'active' : ''}" type="button" aria-pressed="${isAct}" data-app="${k}">${lbl}</button>`;
   }).join('');
   el.querySelectorAll('.seg-btn').forEach(c => {
     c.onclick = () => {
@@ -1177,7 +1180,7 @@ async function loadBackupSessions() {
   applyBackupSessions(res.sessions || []);
 }
 
-function groupSessions(sessions, appFilter, textFilter, sortMode) {
+function groupSessions(sessions, appFilter, textFilter, sortMode, hits = null) {
   const q = (textFilter || '').trim().toLowerCase();
   const map = new Map();
   for (const s of sessions) {
@@ -1185,7 +1188,7 @@ function groupSessions(sessions, appFilter, textFilter, sortMode) {
     const label = s._groupLabel || `${appPretty(s.Profile)} · ${s.Project}`;
     if (q) {
       const hay = s._searchHaystack || `${s.Title}\n${label}`.toLowerCase();
-      if (!hay.includes(q)) continue;
+      if (!hay.includes(q) && !(hits && hits.has(s.Key))) continue;
     }
     if (!map.has(label)) map.set(label, { label, profile: s.Profile, items: [], latest: 0, size: 0 });
     const g = map.get(label);
@@ -1223,7 +1226,17 @@ function buildSessionRowElement(it, selectedSet, dom, withDelete) {
   const titleSpan = document.createElement('span');
   titleSpan.className = 'sess-title';
   titleSpan.textContent = `${it.Title}${it.Format === 'pb' ? ' (.pb)' : ''}`;
-  mainLbl.append(chk, titleSpan);
+  const words = document.createElement('span');
+  words.className = 'sess-words';
+  words.append(titleSpan);
+  const snippet = withDelete && messageSearch.hits && messageSearch.hits.get(it.Key);
+  if (snippet) {
+    const sn = document.createElement('span');
+    sn.className = 'sess-snippet';
+    sn.textContent = snippet;
+    words.append(sn);
+  }
+  mainLbl.append(chk, words);
   if (withDelete && it.NoiseReason) {
     const nTag = document.createElement('span');
     nTag.className = 'sess-note';
@@ -1275,6 +1288,25 @@ function buildSessionRowElement(it, selectedSet, dom, withDelete) {
   dom.sessRows.set(it.Key, row);
   dom.sessChks.set(it.Key, chk);
   return row;
+}
+
+function buildGroupHeader(g, open, chkClass) {
+  const hdr = document.createElement('div');
+  hdr.className = 'group-row';
+  hdr.dataset.g = g.label;
+  const gChk = document.createElement('input');
+  gChk.type = 'checkbox';
+  gChk.className = chkClass;
+  gChk.dataset.g = g.label;
+  gChk.setAttribute('aria-label', `Select all chats in ${g.label}`);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'group-btn';
+  btn.setAttribute('aria-expanded', String(open));
+  btn.innerHTML = `${ICO.chev}<span class="group-title">${groupTitleHTML(g.profile, g.label)}</span><span class="group-meta">${plural(g.items.length, 'chat', 'chats')} · ${fmtSize(g.size)}</span>`;
+  btn.querySelector('.chev').classList.toggle('open', open);
+  hdr.append(gChk, btn);
+  return { hdr, gChk };
 }
 
 function mountGroupKidsIfNeeded(gLabel, dom, selectedSet, withDelete) {
@@ -1354,6 +1386,28 @@ function classifyArchiveSessionNoise(s) {
   return '';
 }
 
+// Titles and projects match as you type; messages are read by the backend a moment later.
+const messageSearch = { query: '', hits: null, busy: false, timer: 0 };
+
+function searchMessages() {
+  const q = document.getElementById('backupSearch').value.trim();
+  clearTimeout(messageSearch.timer);
+  Object.assign(messageSearch, { query: q, hits: null, busy: q.length >= 3 });
+  if (!messageSearch.busy) return;
+  messageSearch.timer = setTimeout(async () => {
+    let hits = [];
+    try {
+      hits = (await api('/api/chat/search?q=' + encodeURIComponent(q))).hits;
+    } catch (err) {
+      if (messageSearch.query === q) notify(err.message, 'err');
+    }
+    if (messageSearch.query !== q) return; // the person typed on
+    messageSearch.hits = new Map(hits.map(h => [h.key, h.snippet]));
+    messageSearch.busy = false;
+    renderBackupTree();
+  }, 300);
+}
+
 function renderBackupTree() {
   const wrap = document.getElementById('backupTreeWrap');
   const whole = document.getElementById('backupWholeProfiles').checked;
@@ -1388,11 +1442,14 @@ function renderBackupTree() {
   const pool = (skipNoise && !state.backupShowNoise)
     ? state.backupSessions.filter(s => !s.NoiseReason)
     : state.backupSessions;
-  const groups = groupSessions(pool, state.backupFilterApp, searchQ, sortMode);
+  const inText = messageSearch.query === searchQ.trim() ? messageSearch.hits : null;
+  const groups = groupSessions(pool, state.backupFilterApp, searchQ, sortMode, inText);
   currentBackupGroups = groups;
 
   if (!groups.length) {
-    if (!state.backupSessions.length) {
+    if (messageSearch.busy) {
+      wrap.innerHTML = '<p class="muted list-note" role="status">Looking inside your chats…</p>';
+    } else if (!state.backupSessions.length) {
       wrap.innerHTML = renderEmptyState(
         ICO.inbox,
         'No chats found',
@@ -1430,30 +1487,7 @@ function renderBackupTree() {
     backupDom.groupItems.set(g.label, g.items);
     for (const it of g.items) backupDom.itemToGroup.set(it.Key, g.label);
 
-    const hdr = document.createElement('div');
-    hdr.className = 'group-row';
-    hdr.tabIndex = 0;
-    hdr.setAttribute('aria-expanded', open ? 'true' : 'false');
-    hdr.dataset.g = g.label;
-
-    hdr.innerHTML = `${ICO.chev}`;
-    hdr.querySelector('.chev').classList.toggle('open', open);
-
-    const gChk = document.createElement('input');
-    gChk.type = 'checkbox';
-    gChk.className = 'grp-chk';
-    gChk.dataset.g = g.label;
-    gChk.setAttribute('aria-label', `Select ${g.label}`);
-
-    const gTitle = document.createElement('span');
-    gTitle.className = 'group-title';
-    gTitle.innerHTML = groupTitleHTML(g.profile, g.label);
-
-    const gMeta = document.createElement('span');
-    gMeta.className = 'group-meta';
-    gMeta.textContent = `${g.items.length} ${g.items.length === 1 ? 'chat' : 'chats'} · ${fmtSize(g.size)}`;
-
-    hdr.append(gChk, gTitle, gMeta);
+    const { hdr, gChk } = buildGroupHeader(g, open, 'grp-chk');
 
     const kidsEl = document.createElement('div');
     kidsEl.className = `group-kids${open ? '' : ' hidden'}`;
@@ -1478,7 +1512,8 @@ function toggleBackupGroup(gLabel) {
   const hdr = backupDom.groupRows.get(gLabel);
   const kidsEl = backupDom.groupKids.get(gLabel);
   if (!hdr || !kidsEl) return;
-  const nextOpen = hdr.getAttribute('aria-expanded') !== 'true';
+  const btn = hdr.querySelector('.group-btn');
+  const nextOpen = btn.getAttribute('aria-expanded') !== 'true';
   if (nextOpen) {
     state.backupOpen.add(gLabel);
     mountGroupKidsIfNeeded(gLabel, backupDom, state.backupSelected, true);
@@ -1486,7 +1521,7 @@ function toggleBackupGroup(gLabel) {
     state.backupOpen.delete(gLabel);
   }
   slideGroup(kidsEl, nextOpen);
-  hdr.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  btn.setAttribute('aria-expanded', String(nextOpen));
   const chev = hdr.querySelector('.chev');
   if (chev) chev.classList.toggle('open', nextOpen);
 }
@@ -1538,17 +1573,6 @@ backupTreeWrapEl.addEventListener('click', e => {
   if (groupRow && groupRow.dataset.g) {
     if (target.closest('input[type="checkbox"]')) return;
     toggleBackupGroup(groupRow.dataset.g);
-  }
-});
-
-backupTreeWrapEl.addEventListener('keydown', e => {
-  const target = e.target;
-  if (!(target instanceof Element)) return;
-  if (target.classList.contains('group-row') && target.dataset.g) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      toggleBackupGroup(target.dataset.g);
-    }
   }
 });
 
@@ -1651,7 +1675,7 @@ document.getElementById('backupNoiseToggleBtn').onclick = () => {
   renderBackupTree();
 };
 document.getElementById('backupUploadVPC').onchange = syncBackupSelectionUI;
-document.getElementById('backupSearch').addEventListener('input', rafDebounce(renderBackupTree));
+document.getElementById('backupSearch').addEventListener('input', rafDebounce(() => { searchMessages(); renderBackupTree(); }));
 document.getElementById('backupSort').onchange = renderBackupTree;
 document.getElementById('backupRescanBtn').onclick = loadBackupSessions;
 document.getElementById('browseBackupDestBtn').onclick = () => pickFolder(document.getElementById('backupDestInput').value, p => { document.getElementById('backupDestInput').value = p; renderDestSummary(); });
@@ -1735,8 +1759,8 @@ function toggleSourceTabs() {
   const remBtn = document.getElementById('srcRemoteBtn');
   locBtn.classList.toggle('active', isLoc);
   remBtn.classList.toggle('active', !isLoc);
-  locBtn.setAttribute('aria-selected', isLoc ? 'true' : 'false');
-  remBtn.setAttribute('aria-selected', !isLoc ? 'true' : 'false');
+  locBtn.setAttribute('aria-pressed', isLoc ? 'true' : 'false');
+  remBtn.setAttribute('aria-pressed', !isLoc ? 'true' : 'false');
   document.getElementById('archiveSourceLabel').textContent = isLoc ? 'Backups on this computer' : 'Backups on your server';
 }
 
@@ -1753,7 +1777,15 @@ function showRestoreStep(step) {
     const idx = RESTORE_STEP_ORDER.indexOf(el.dataset.step);
     el.classList.toggle('active', idx === activeIdx);
     el.classList.toggle('done', idx >= 0 && idx < activeIdx);
+    if (idx === activeIdx) el.setAttribute('aria-current', 'step');
+    else el.removeAttribute('aria-current');
   });
+  if (activeIdx !== lastIdx) {
+    const heading = document.getElementById(step).querySelector('h2');
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    document.querySelector('.main').scrollTop = 0;
+  }
   if (step === 'restoreStepPlan') {
     renderRestoreKillBar();
   }
@@ -1937,7 +1969,7 @@ function wireArchiveExpandRows(wrap) {
       const opening = !itemEl.classList.contains('is-open');
       itemEl.classList.toggle('is-open', opening);
       if (btn) btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
-      if (drawer) drawer.setAttribute('aria-hidden', opening ? 'false' : 'true');
+      if (drawer) drawer.inert = !opening;
       if (opening) expandedArchiveRows.add(key);
       else expandedArchiveRows.delete(key);
     };
@@ -2051,7 +2083,7 @@ function openCleanArchiveModal(arch, isRemote) {
     </div>
     <div class="clean-chips" role="group" aria-label="Quick select noise categories">${chipHTML}</div>
     <div class="clean-filter-bar">
-      <div class="seg-group" id="cleanFilterTabs" role="tablist" aria-label="Filter sessions">
+      <div class="seg-group" id="cleanFilterTabs" role="group" aria-label="Filter chats">
         <button class="seg-btn${filterMode === 'all' ? ' active' : ''}" type="button" data-mode="all">All (${items.length})</button>
         <button class="seg-btn${filterMode === 'flagged' ? ' active' : ''}" type="button" data-mode="flagged">Flagged (${totalNoise})</button>
         <button class="seg-btn" type="button" data-mode="removing">Removing</button>
@@ -2308,7 +2340,7 @@ async function loadArchives(explicitRefresh = false) {
               <button class="btn btn-sm btn-secondary open-loc-btn" type="button" data-idx="${idx}"><span>Open</span>${ICO.arrowRight}</button>
             </div>
           </div>
-          <div class="archive-drawer" aria-hidden="${isOpen ? 'false' : 'true'}">
+          <div class="archive-drawer" ${isOpen ? '' : 'inert'}>
             <div class="archive-drawer-inner">${renderArchivePreviewHTML(archKey, mf, false)}</div>
           </div>
         </div>`;
@@ -2389,7 +2421,7 @@ async function loadArchives(explicitRefresh = false) {
             <button class="btn btn-sm btn-primary dl-rem-btn" type="button" data-idx="${idx}">${ICO.download}<span>Download &amp; Open</span></button>
           </div>
         </div>
-        <div class="archive-drawer" aria-hidden="${isOpen ? 'false' : 'true'}">
+        <div class="archive-drawer" ${isOpen ? '' : 'inert'}>
           <div class="archive-drawer-inner">${renderArchivePreviewHTML(archKey, mf, true)}</div>
         </div>
       </div>`;
@@ -2529,30 +2561,7 @@ function renderRestoreTree() {
     restoreDom.groupItems.set(g.label, g.items);
     for (const it of g.items) restoreDom.itemToGroup.set(it.Key, g.label);
 
-    const hdr = document.createElement('div');
-    hdr.className = 'group-row';
-    hdr.tabIndex = 0;
-    hdr.setAttribute('aria-expanded', open ? 'true' : 'false');
-    hdr.dataset.g = g.label;
-
-    hdr.innerHTML = `${ICO.chev}`;
-    hdr.querySelector('.chev').classList.toggle('open', open);
-
-    const gChk = document.createElement('input');
-    gChk.type = 'checkbox';
-    gChk.className = 'r-grp-chk';
-    gChk.dataset.g = g.label;
-    gChk.setAttribute('aria-label', `Select ${g.label}`);
-
-    const gTitle = document.createElement('span');
-    gTitle.className = 'group-title';
-    gTitle.innerHTML = groupTitleHTML(g.profile, g.label);
-
-    const gMeta = document.createElement('span');
-    gMeta.className = 'group-meta';
-    gMeta.textContent = `${g.items.length} · ${fmtSize(g.size)}`;
-
-    hdr.append(gChk, gTitle, gMeta);
+    const { hdr, gChk } = buildGroupHeader(g, open, 'r-grp-chk');
 
     const kidsEl = document.createElement('div');
     kidsEl.className = `group-kids${open ? '' : ' hidden'}`;
@@ -2577,7 +2586,8 @@ function toggleRestoreGroup(gLabel) {
   const hdr = restoreDom.groupRows.get(gLabel);
   const kidsEl = restoreDom.groupKids.get(gLabel);
   if (!hdr || !kidsEl) return;
-  const nextOpen = hdr.getAttribute('aria-expanded') !== 'true';
+  const btn = hdr.querySelector('.group-btn');
+  const nextOpen = btn.getAttribute('aria-expanded') !== 'true';
   if (nextOpen) {
     state.restoreOpen.add(gLabel);
     mountGroupKidsIfNeeded(gLabel, restoreDom, state.restoreSelected, false);
@@ -2585,7 +2595,7 @@ function toggleRestoreGroup(gLabel) {
     state.restoreOpen.delete(gLabel);
   }
   slideGroup(kidsEl, nextOpen);
-  hdr.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  btn.setAttribute('aria-expanded', String(nextOpen));
   const chev = hdr.querySelector('.chev');
   if (chev) chev.classList.toggle('open', nextOpen);
 }
@@ -2629,17 +2639,6 @@ restoreTreeWrapEl.addEventListener('click', e => {
   if (groupRow && groupRow.dataset.g) {
     if (target.closest('input[type="checkbox"]')) return;
     toggleRestoreGroup(groupRow.dataset.g);
-  }
-});
-
-restoreTreeWrapEl.addEventListener('keydown', e => {
-  const target = e.target;
-  if (!(target instanceof Element)) return;
-  if (target.classList.contains('group-row') && target.dataset.g) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      toggleRestoreGroup(target.dataset.g);
-    }
   }
 });
 
@@ -2807,7 +2806,7 @@ async function runPreflightAndPlan() {
 
     preEl.innerHTML = preflight.checks.map(c => {
       const cls = c.status === 'ok' ? 'tag-ok' : (c.status === 'warn' ? 'tag-warn' : 'tag-err');
-      const actionsHtml = (c.name === 'Running Apps' && c.status === 'block' && killTargets.length)
+      const actionsHtml = (c.name === 'Open apps' && c.status === 'block' && killTargets.length)
         ? `<div class="check-item-actions preflight-kill-actions">${killTargets.map(kp => {
             const lbl = killTargetLabel(kp);
             return `<button class="btn btn-sm btn-danger-ghost preflight-kill-btn" type="button" data-kill-profile="${esc(kp)}" title="Force close ${esc(lbl)}">${ICO.power}<span class="btn-label">Force close ${esc(lbl)}</span></button>`;
@@ -3328,30 +3327,32 @@ async function loadHistory() {
 
   const journals = res.journals || [];
   jEl.innerHTML = !journals.length
-    ? renderEmptyState(ICO.history, 'Nothing to undo yet', 'Every restore you run can be undone from here.')
-    : `<table class="tbl"><thead><tr><th>Time</th><th>Backup</th><th>Changes</th><th>Action</th></tr></thead><tbody>` +
+    ? renderEmptyState(ICO.history, 'Nothing to undo yet', 'Restores you run and chats you delete can be undone from here.')
+    : `<table class="tbl"><thead><tr><th>Time</th><th>What happened</th><th>Files</th><th>Action</th></tr></thead><tbody>` +
       journals.map(j => `<tr>
         <td data-label="Time">${fmtDate(j.timestamp)}</td>
-        <td data-label="Backup">${pathCell(j.archive)}</td>
-        <td data-label="Changes">${j.moves} moves · ${j.added} added · ${j.db_restores} DB(s)</td>
-        <td data-label="Action"><button class="btn btn-sm btn-secondary rb-btn" type="button" data-j="${esc(j.path)}">Undo…</button></td>
+        <td data-label="What happened">${j.kind === 'delete' ? `Deleted ${esc(j.title)}` : `Restored from ${pathCell(j.archive)}`}</td>
+        <td data-label="Files">${j.kind === 'delete' ? plural(j.moves, 'file', 'files') : `${j.moves} moved, ${j.added} added`}</td>
+        <td data-label="Action"><button class="btn btn-sm btn-secondary rb-btn" type="button" data-j="${esc(j.path)}" data-kind="${esc(j.kind || '')}" aria-label="Undo: ${esc(j.kind === 'delete' ? j.title : pathBaseName(j.archive))}">Undo…</button></td>
       </tr>`).join('') + '</tbody></table>';
 
   jEl.querySelectorAll('.rb-btn').forEach(btn => {
     btn.onclick = async () => {
       const dry = await api('/api/rollback', { method: 'POST', body: { journal: btn.dataset.j, yes: false } });
-      showModal('Undo this restore', `
-        <p>Reverse the restore recorded in <code>${esc(btn.dataset.j)}</code>?</p>
+      const del = btn.dataset.kind === 'delete';
+      const body = del
+        ? `<p>${plural(dry.moves_undone, 'file goes', 'files go')} back to where ${dry.moves_undone === 1 ? 'it was' : 'they were'}. A chat that is on this computer again is left as it is.</p>`
+        : `<p>The files this restore replaced come back, and the ones it added are set aside. Nothing is deleted.</p>
         <div class="summary-strip">
-          <div class="stat-pair"><strong>${dry.moves_undone}</strong><span class="muted">moves to undo</span></div>
-          <div class="stat-pair"><strong>${dry.added_moved}</strong><span class="muted">added to move aside</span></div>
-          <div class="stat-pair"><strong>${dry.dbs_restored}</strong><span class="muted">DB snapshots</span></div>
-        </div>
-      `, [
+          <div class="stat-pair"><strong>${dry.moves_undone}</strong><span class="muted">put back</span></div>
+          <div class="stat-pair"><strong>${dry.added_moved}</strong><span class="muted">set aside</span></div>
+        </div>`;
+      showModal(del ? 'Bring back what you deleted?' : 'Undo this restore?', body, [
         { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
-        { label: 'Undo restore', cls: 'btn-primary', onClick: () => {
-          runJobModal('Undoing restore', '/api/rollback', { journal: btn.dataset.j, yes: true }, r => {
-            showModal('Restore undone', `${DONE_MARK}<p>Reversed ${r.moves_undone} move(s) and restored ${r.dbs_restored} database snapshot(s).</p>`, [{ label: 'OK', cls: 'btn-primary', onClick: () => { closeModal(); loadHistory(); } }]);
+        { label: del ? 'Undo delete' : 'Undo restore', cls: 'btn-primary', onClick: () => {
+          runJobModal(del ? 'Undoing delete' : 'Undoing restore', '/api/rollback', { journal: btn.dataset.j, yes: true }, r => {
+            const warn = (r.warnings || []).map(w => `<div class="warn-banner">${ICO.warn}<div>${esc(w)}</div></div>`).join('');
+            showModal(del ? 'Delete undone' : 'Restore undone', `${warn ? '' : DONE_MARK}<p>${plural(r.moves_undone, 'file is', 'files are')} back in place.</p>${warn}`, [{ label: 'OK', cls: 'btn-primary', onClick: () => { closeModal(); loadHistory(); loadBackupSessions(); } }]);
           });
         } },
       ]);
@@ -3366,9 +3367,9 @@ async function loadHistory() {
     : `<table class="tbl"><thead><tr><th>Time</th><th>Operation</th><th>Status</th><th>Target</th><th>Details</th></tr></thead><tbody>` +
       ents.map(e => `<tr>
         <td data-label="Time">${fmtDate(e.timestamp)}</td>
-        <td data-label="Operation">${esc(e.kind)}</td>
+        <td data-label="Operation">${esc(({ rollback: 'undo' })[e.kind] || e.kind)}</td>
         <td data-label="Status"><span class="tag ${e.status === 'ok' ? 'tag-ok' : 'tag-err'}">${esc(e.status)}</span></td>
-        <td data-label="Target">${pathCell(e.archive || e.remote || e.journal || '')}</td>
+        <td data-label="Target">${e.kind === 'delete' ? esc(String(e.archive || '').replace(/ \([a-z-]+:[^)]*\)$/, '')) : e.kind === 'rollback' ? '' : pathCell(e.archive || e.remote || '')}</td>
         <td data-label="Details" class="muted">${e.error ? esc(e.error) : (e.size_bytes ? fmtSize(e.size_bytes) : '')}</td>
       </tr>`).join('') + '</tbody></table>';
 }
@@ -3782,6 +3783,42 @@ function homeBothRow(d) {
   return `<li class="is-both"><b>${esc(d.title || 'Untitled chat')}</b><button class="btn btn-sm btn-secondary" type="button" data-compare="${esc(d.key)}" aria-label="Compare copies of ${esc(d.title)}">Compare</button><span>${esc(meta)}</span></li>`;
 }
 
+function homeFolderRow(d) {
+  return `<li class="is-both"><b>${esc(d.title || 'Untitled chat')}</b><button class="btn btn-sm btn-secondary" type="button" data-folder="${esc(d.key)}" aria-label="Choose folder for ${esc(d.title)}">Choose folder</button><span>${esc(d.project_path || d.project)}</span></li>`;
+}
+
+// Pair a folder from the other system with one here. Every chat from that folder uses it from now on.
+function openFolderMatch(d) {
+  const there = d.source_os === 'windows' ? 'Windows' : 'Linux';
+  const base = pathBaseName(d.project_path).toLowerCase();
+  const guess = (state.knownFolders || []).find(f => pathBaseName(f).toLowerCase() === base) || '';
+  showModal('Where does this project live here?', `
+    <p>On ${there} it is in <code>${esc(d.project_path)}</code>. Pick the same project’s folder on this computer. All its chats will use it.</p>
+    <label class="field-label" for="matchFolder">Folder on this computer</label>
+    <div class="input-group"><input id="matchFolder" type="text" value="${esc(guess)}" autocomplete="off" spellcheck="false" aria-describedby="matchErr"><button id="matchBrowse" class="btn btn-secondary" type="button">Browse</button></div>
+    <div id="matchErr" class="form-inline-err" role="alert"></div>
+  `, [
+    { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
+    { label: 'Use this folder', cls: 'btn-primary', onClick: async () => {
+      const here = document.getElementById('matchFolder').value.trim();
+      const err = document.getElementById('matchErr');
+      if (!here) { err.textContent = 'Pick a folder first.'; return; }
+      try {
+        const pair = d.source_os === 'windows' ? { windows: d.project_path, linux: here } : { windows: here, linux: d.project_path };
+        state.config.pathmap = (await api('/api/pathmap', { method: 'POST', body: pair })).pathmap;
+      } catch (e) { err.textContent = e.message; return; }
+      closeModal();
+      notify('Folder matched. The chats are ready to bring in.', 'ok');
+      renderSettings();
+      loadSyncStatus();
+    } },
+  ]);
+  document.getElementById('matchBrowse').onclick = () => {
+    const typed = document.getElementById('matchFolder').value;
+    pickFolder(typed, p => { openFolderMatch(d); document.getElementById('matchFolder').value = p; });
+  };
+}
+
 function homeDiffRow(d, when, note = '') {
   const meta = [d.project, appPretty(d.profile), note].filter(Boolean).join(' · ');
   return `<li><b>${esc(d.title || 'Untitled chat')}</b><time title="${esc(fmtDate(when))}">${esc(fmtAgo(when))}</time><span>${esc(meta)}</span></li>`;
@@ -3792,6 +3829,12 @@ document.getElementById('homeLists').addEventListener('click', e => {
   if (cmp) {
     const d = (latestSyncStatus?.remote_newer || []).find(x => x.key === cmp.dataset.compare);
     if (d) openCompare(d);
+    return;
+  }
+  const fold = e.target.closest('[data-folder]');
+  if (fold) {
+    const d = (latestSyncStatus?.remote_newer || []).find(x => x.key === fold.dataset.folder);
+    if (d) openFolderMatch(d);
     return;
   }
   const btn = e.target.closest('[data-home-list]');
@@ -3853,12 +3896,17 @@ function renderHome() {
   const needsFolder = pull.filter(d => d.needs_map);
   const up = st.local_newer || [];
 
+  if (st.clock_ahead) {
+    const off = Math.abs(st.clock_ahead);
+    const by = off >= 5400 ? `about ${Math.round(off / 3600)} hours` : off >= 3000 ? 'about 1 hour' : `about ${Math.round(off / 60)} minutes`;
+    notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div><strong>This computer’s clock is ${by} ${st.clock_ahead > 0 ? 'ahead of' : 'behind'} your server’s.</strong> Sync uses the time to tell which copy is newer, so set the clock before you sync. Switching between Windows and Linux often causes this: turn on automatic time in both.</div></div>`;
+  }
   if (waiting.length) {
     const names = [...new Set(waiting.map(d => appPretty(d.profile)))].join(' and ');
     notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${esc(names)} is open, so ${plural(waiting.length, 'newer chat waits', 'newer chats wait')} until you close it.</div></div>`;
   }
   if (needsFolder.length) {
-    notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${plural(needsFolder.length, 'chat comes', 'chats come')} from a folder this computer doesn’t know yet. Add it in Settings, under matching folders.</div></div>`;
+    notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${plural(needsFolder.length, 'chat comes', 'chats come')} from a folder this computer doesn’t know yet. Choose where ${needsFolder.length === 1 ? 'it belongs' : 'they belong'} below.</div></div>`;
   }
   if (unencrypted) {
     notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${plural(unencrypted, 'newer chat is', 'newer chats are')} only in a backup that isn’t encrypted, so sync skips ${unencrypted === 1 ? 'it' : 'them'}. Open that backup from Restore if you made it yourself.</div></div>`;
@@ -3874,8 +3922,8 @@ function renderHome() {
       + homeListHTML('in', 'To bring in', [
         ...bringIn.map(d => homeDiffRow(d, d.remote_updated, d.source_host ? `from ${d.source_host}` : '')),
         ...waiting.map(d => homeDiffRow(d, d.remote_updated, 'waits until the app is closed')),
-        ...needsFolder.map(d => homeDiffRow(d, d.remote_updated, 'needs a matching folder')),
-      ]);
+      ])
+      + homeListHTML('folder', 'Needs a folder', needsFolder.map(homeFolderRow));
   }
   if (moving) {
     homeSet('moving', plural(moving, 'chat to sync', 'chats to sync'), '', homeSync, 'Sync now', { up: up.length, down: bringIn.length, serverMeta });
@@ -3915,11 +3963,18 @@ async function homeSync() {
   if (bringIn.length) rows.push(`<li><span class="flip">${ICO.arrowUp}</span><span>Bring in <strong>${plural(bringIn.length, 'newer chat', 'newer chats')}</strong> from your other computer</span></li>`);
   showModal('Sync your chats?', `
     <ul class="home-plan">${rows.join('')}</ul>
+    <details class="home-details"><summary>Choose chats</summary><div class="pick-list">
+      ${pickRows('Upload', up)}${pickRows('Bring in', bringIn)}
+    </div></details>
     <p class="muted">Nothing is deleted. If a chat changed on both computers, the newer copy is kept and the other is saved so you can undo.</p>
   `, [
     { label: 'Not now', cls: 'btn-ghost', onClick: closeModal },
-    { label: 'Sync now', cls: 'btn-primary', onClick: () => {
-      runJobModal('Syncing your chats', '/api/sync/run', { pull: bringIn.length > 0, push: up.length > 0 }, async res => {
+    { label: 'Sync now', id: 'syncGoBtn', cls: 'btn-primary', onClick: () => {
+      const only = [...document.querySelectorAll('.pick-chk:checked')].map(x => x.value);
+      const pull = bringIn.some(d => only.includes(d.key));
+      const push = up.some(d => only.includes(d.key));
+      const body = only.length === up.length + bringIn.length ? { pull, push } : { pull, push, only };
+      runJobModal('Syncing your chats', '/api/sync/run', body, async res => {
         await loadBackupSessions();
         await loadSyncStatus();
         const done = [];
@@ -3933,10 +3988,52 @@ async function homeSync() {
           : '';
         showModal('Sync finished', `${both && !done.length ? '' : DONE_MARK}<p>${done.length ? 'SessionBridge ' + esc(done.join(' and ')) + '.' : 'Nothing needed to change.'}</p>${pick}${warn}`,
           [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
-      }, null, travelHTML(up.length, bringIn.length));
+      }, null, travelHTML(push, pull));
     } },
-  ]);
+  ], { initialFocus: '#syncGoBtn' });
+  document.querySelector('.pick-list').onchange = () => {
+    const n = document.querySelectorAll('.pick-chk:checked').length;
+    const go = document.getElementById('syncGoBtn');
+    go.disabled = n === 0;
+    go.textContent = n === up.length + bringIn.length ? 'Sync now' : `Sync ${plural(n, 'chat', 'chats')}`;
+  };
 }
+
+function pickRows(title, list) {
+  if (!list.length) return '';
+  return `<fieldset><legend>${title}</legend>${list.map(d => `<label class="check-inline"><input type="checkbox" class="pick-chk" value="${esc(d.key)}" checked><span>${esc(d.title || 'Untitled chat')} <span class="muted">${esc(d.project)}</span></span></label>`).join('')}</fieldset>`;
+}
+
+// ---- Keyboard shortcuts: single keys, only while nothing is being typed; can be turned off
+
+const SHORTCUTS = [['1 to 6', 'Go to a page, in menu order'], ['S', 'Sync, from any page'], ['/', 'Search your chats'], ['?', 'Show this list'], ['Esc', 'Close a dialog']];
+const shortcutsOn = () => { try { return localStorage.getItem('sb-shortcuts') !== 'off'; } catch { return true; } };
+
+function openShortcuts() {
+  showModal('Keyboard shortcuts', `
+    <dl class="keys">${SHORTCUTS.map(([k, what]) => `<div><dt><kbd>${k}</kbd></dt><dd>${what}</dd></div>`).join('')}</dl>
+    <label class="check-inline"><input type="checkbox" class="switch" role="switch" id="shortcutsOn"${shortcutsOn() ? ' checked' : ''}> Use single-key shortcuts</label>
+  `, [{ label: 'Close', cls: 'btn-secondary', onClick: closeModal }], { initialFocus: '#modalFoot .btn' });
+  document.getElementById('shortcutsOn').onchange = e => { try { localStorage.setItem('sb-shortcuts', e.target.checked ? 'on' : 'off'); } catch {} };
+}
+document.getElementById('shortcutsBtn').addEventListener('click', openShortcuts);
+
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || !shortcutsOn()) return;
+  if (e.target instanceof Element && e.target.closest('input:not([type="checkbox"]), select, textarea, [contenteditable]')) return;
+  if (!document.getElementById('modalBackdrop').classList.contains('hidden')) return;
+  const page = document.querySelectorAll('.nav-item')[Number(e.key) - 1];
+  if (page) page.click();
+  else if (e.key === '?') openShortcuts();
+  else if (e.key === '/') {
+    switchView('backup');
+    document.getElementById('backupSearch').focus();
+  } else if (e.key.toLowerCase() === 's') {
+    switchView('home');
+    document.getElementById('homeActionBtn').click();
+  } else return;
+  e.preventDefault();
+});
 
 async function loadHomeAuto() {
   const title = document.getElementById('homeAutoTitle');

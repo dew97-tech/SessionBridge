@@ -16,7 +16,7 @@ import (
 )
 
 // CleanArchiveRequest describes a request to remove selected sessions from an archive
-// and optionally replace the matching archive on HostTier VPC.
+// and optionally replace the matching archive on your server.
 type CleanArchiveRequest struct {
 	Path          string   `json:"path"`
 	RemoteName    string   `json:"remote_name,omitempty"`
@@ -41,7 +41,7 @@ type CleanArchiveResult struct {
 }
 
 // CleanArchive removes selected sessions from an archive, verifies the rewritten archive,
-// and optionally uploads it to replace the remote copy on HostTier VPC.
+// and optionally uploads it to replace the remote copy on your server.
 func (s *Service) CleanArchive(ctx context.Context, req CleanArchiveRequest, prog progress.Func) (*CleanArchiveResult, error) {
 	if len(req.RemoveKeys) == 0 {
 		return nil, errors.New("select at least one session to remove")
