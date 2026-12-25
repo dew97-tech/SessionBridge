@@ -21,12 +21,14 @@ const dialog = text => page.locator('#modalTitle', { hasText: text }).waitFor();
 const button = text => page.locator('#modalFoot button', { hasText: text }).click();
 const shot = name => shots && page.screenshot({ path: `${shots}/${name}.png` });
 const a11y = []; // everything the scans found, reported together at the end
-const accessible = async where => {
+const accessible = async (where, only = '') => {
   if (!axePath) return;
   await page.waitForTimeout(500); // let colours settle
+  // A message fading out is see-through for a moment, which the scan would report as low contrast.
+  if (!only) await page.waitForFunction(() => !document.querySelector('.toast'));
   if (!await page.evaluate(() => !!window.axe)) await page.addScriptTag({ path: axePath });
-  const bad = await page.evaluate(async () => (await window.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] }))
-    .violations.map(v => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map(n => n.target.join(' ')).join(' | ')}`));
+  const bad = await page.evaluate(async sel => (await window.axe.run(sel || document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] }))
+    .violations.map(v => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map(n => n.target.join(' ')).join(' | ')}`), only);
   a11y.push(...bad.map(b => `${where}: ${b}`));
 };
 const step = async (name, fn) => {
@@ -174,6 +176,7 @@ try {
     await accessible('folder dialog');
     await button('Use this folder');
     await page.locator('.toast', { hasText: 'Folder matched.' }).waitFor();
+    await accessible('message', '.toast');
     await page.unroute('**/api/sync/status');
     await page.click('[data-view=settings]');
     await page.locator('#pathMapList', { hasText: '/home/me/shop' }).waitFor();
