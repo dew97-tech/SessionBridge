@@ -23,7 +23,7 @@ const shot = name => shots && page.screenshot({ path: `${shots}/${name}.png` });
 const a11y = []; // everything the scans found, reported together at the end
 const accessible = async (where, only = '') => {
   if (!axePath) return;
-  await page.waitForTimeout(500); // let colours settle
+  await page.waitForTimeout(300); // let colours settle
   // A message fading out is see-through for a moment, which the scan would report as low contrast.
   if (!only) await page.waitForFunction(() => !document.querySelector('.toast'));
   if (!await page.evaluate(() => !!window.axe)) await page.addScriptTag({ path: axePath });
@@ -187,12 +187,22 @@ try {
     await page.click('#advancedSettings summary');
     for (const theme of ['light', 'dark']) {
       await page.click('[data-view=settings]');
-      await page.click(`[data-theme-id=${theme}]`);
+      await page.click(`#themeCards [data-theme-id=${theme}]`);
       for (const v of ['home', 'backup', 'restore', 'remote', 'history', 'settings']) {
         await page.click(`[data-view=${v}]`);
         await accessible(`${v} ${theme}`);
         await shot(`page-${v}-${theme}`);
       }
+    }
+    for (const theme of ['daylight', 'editorial', 'slate', 'midnight', 'moss']) {
+      await page.click('[data-view=settings]');
+      await page.click(`#themeCards [data-theme-id=${theme}]`);
+      await accessible(`settings ${theme}`);
+      for (const v of ['home', 'backup', 'remote']) {
+        await page.click(`[data-view=${v}]`);
+        await accessible(`${v} ${theme}`);
+      }
+      await shot(`page-remote-${theme}`);
     }
     await page.setViewportSize({ width: 390, height: 844 });
     for (const v of ['home', 'backup', 'settings']) {
@@ -203,6 +213,38 @@ try {
     }
     await page.setViewportSize({ width: 1280, height: 820 });
     assert.deepEqual(a11y, []);
+  });
+
+  await step('wide windows are used on every page, and sidebar pop-ups are not cut off', async () => {
+    await page.setViewportSize({ width: 1888, height: 1142 });
+    for (const v of ['home', 'backup', 'restore', 'remote', 'history', 'settings']) {
+      await page.click(`[data-view=${v}]`);
+      const gap = await page.evaluate(() => {
+        const main = document.querySelector('.main');
+        const rights = [...document.querySelectorAll('.view.active .panel, .view.active .crossing')].map(e => e.getBoundingClientRect().right);
+        return { right: innerWidth - Math.max(...rights), sideways: main.scrollWidth > main.clientWidth };
+      });
+      assert.ok(gap.right < 70, `${v} leaves ${gap.right}px empty on the right`);
+      assert.equal(gap.sideways, false, `${v} scrolls sideways`);
+    }
+    for (const [btn, pop] of [['#procBadge', '#procPopover'], ['#themeBtn', '#themePopover']]) {
+      await page.click(btn);
+      await page.waitForTimeout(300);
+      const whole = await page.evaluate(sel => {
+        const el = document.querySelector(sel);
+        const b = el.getBoundingClientRect();
+        // Every corner must belong to the pop-up: a cut-off part would show the page instead.
+        return [[b.left + 6, b.top + 12], [b.right - 6, b.top + 12], [b.left + 6, b.bottom - 12], [b.right - 6, b.bottom - 12]].every(([x, y]) => el.contains(document.elementFromPoint(x, y)));
+      }, pop);
+      assert.ok(whole, `${pop} is cut off`);
+    }
+    await page.click('#themePopover [data-theme-id=midnight]');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'midnight');
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await page.locator('#homeHeadline').waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'midnight');
+    await page.setViewportSize({ width: 1280, height: 820 });
   });
 
   assert.deepEqual(errors, []);

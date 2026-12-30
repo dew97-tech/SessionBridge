@@ -12,7 +12,7 @@ These apps keep conversations in local folders. Reinstall the OS, switch to the 
 
 ## Features
 
-- **Desktop app** whose Home screen shows which chats need to move between this computer and your server, with one *Sync now* button. Backup, restore, history/undo and settings each have their own page. Light, dark, or matching your system.
+- **Desktop app** whose Home screen shows which chats need to move between this computer and your server, with one *Sync now* button. Backup, restore, history/undo and settings each have their own page. Eight themes, including one that matches your system.
 - **Terminal UI** (Bubble Tea) and a full **CLI** for scripting.
 - **Sync through your own server** over SFTP, with encryption recommended at setup (Argon2id + ChaCha20-Poly1305).
 - **Search inside chats**, choose which chats to sync, and undo a delete from History.
