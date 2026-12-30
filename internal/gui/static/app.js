@@ -326,32 +326,82 @@ function switchView(name) {
   if (name === 'settings') renderSettings();
 }
 
-// Older builds had more themes; each maps to the nearest of light and dark.
-const LEGACY_THEMES = { editorial: 'light', midnight: 'dark', moss: 'dark' };
+// swatches: page, raised surface, accent
+const THEMES = [
+  { id: 'system', name: 'Match system', desc: 'Bridge, light or dark with your computer', swatches: ['#f1f3f2', '#131a18', '#f0703a'] },
+  { id: 'light', name: 'Bridge Light', desc: 'Pale stone, bridge orange', swatches: ['#f1f3f2', '#e3e7e5', '#bd3d0b'] },
+  { id: 'dark', name: 'Bridge Dark', desc: 'Night stone, bridge orange', swatches: ['#131a18', '#25302d', '#f0703a'] },
+  { id: 'daylight', name: 'Daylight', desc: 'Crisp white and teal', swatches: ['#f3f5f8', '#ffffff', '#0f766e'] },
+  { id: 'editorial', name: 'Warm Editorial', desc: 'Cream paper, vermilion, serif titles', swatches: ['#f6f1e7', '#ebe2d2', '#b84323'] },
+  { id: 'slate', name: 'Slate Dark', desc: 'Cool slate and teal', swatches: ['#0f1216', '#212832', '#2bc4b1'] },
+  { id: 'midnight', name: 'Midnight Brass', desc: 'Obsidian and burnished brass', swatches: ['#0b0a10', '#211e2c', '#d99a2b'] },
+  { id: 'moss', name: 'Nordic Moss', desc: 'Deep pine and mint', swatches: ['#0e1613', '#20302a', '#5cc995'] },
+];
 
 function applyTheme(theme) {
-  const id = LEGACY_THEMES[theme] || (['system', 'light', 'dark'].includes(theme) ? theme : 'system');
+  const def = THEMES.find(t => t.id === theme) || THEMES[0];
   const root = document.documentElement;
   root.classList.add('theme-switching');
-  root.dataset.theme = id;
+  root.dataset.theme = def.id;
   requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
-  document.querySelectorAll('#themeSeg .seg-btn').forEach(b => {
-    const on = b.dataset.themeId === id;
-    b.classList.toggle('active', on);
-    b.setAttribute('aria-pressed', String(on));
+  document.getElementById('themeBtn').title = `Theme in use: ${def.name}`;
+  document.querySelectorAll('[data-theme-id]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themeId === def.id)));
+  try { localStorage.setItem('sb-theme', def.id); } catch {}
+}
+
+for (const id of ['themeCards', 'themePopover']) {
+  const box = document.getElementById(id);
+  box.innerHTML = THEMES.map(t => `<button class="theme-card" type="button" data-theme-id="${t.id}">
+    <span class="theme-swatch" aria-hidden="true">${t.swatches.map(s => `<i style="background:${s}"></i>`).join('')}</span>
+    <span class="theme-words"><b>${t.name}</b><span>${t.desc}</span></span></button>`).join('');
+  box.addEventListener('click', e => {
+    const btn = e.target.closest('[data-theme-id]');
+    if (btn) applyTheme(btn.dataset.themeId);
   });
-  try { localStorage.setItem('sb-theme', id); } catch {}
 }
 
-try {
-  applyTheme(localStorage.getItem('sb-theme') || 'system');
-} catch {
-  applyTheme('system');
+let savedTheme = 'system';
+try { savedTheme = localStorage.getItem('sb-theme') || 'system'; } catch {}
+applyTheme(savedTheme);
+
+// The two pop-ups at the foot of the sidebar. They are placed against the window, because the
+// sidebar scrolls when it is short and would cut them off.
+const POPUPS = [['procBadge', 'procPopover'], ['themeBtn', 'themePopover']];
+
+function setPopupOpen(btnId, open) {
+  for (const [b, p] of POPUPS) {
+    const btn = document.getElementById(b);
+    const pop = document.getElementById(p);
+    const show = b === btnId && open;
+    if (show) {
+      const r = btn.getBoundingClientRect();
+      const above = r.top > innerHeight / 2;
+      Object.assign(pop.style, {
+        left: `${Math.max(12, Math.min(r.left, innerWidth - Math.min(300, innerWidth - 24) - 12))}px`,
+        top: above ? 'auto' : `${r.bottom + 6}px`,
+        bottom: above ? `${innerHeight - r.top + 6}px` : 'auto',
+        maxHeight: `${(above ? r.top : innerHeight - r.bottom) - 18}px`,
+        transformOrigin: above ? 'bottom left' : 'top left',
+      });
+    }
+    pop.classList.toggle('hidden', !show);
+    btn.setAttribute('aria-expanded', String(show));
+  }
 }
 
-document.getElementById('themeSeg').addEventListener('click', e => {
-  const btn = e.target.closest('[data-theme-id]');
-  if (btn) applyTheme(btn.dataset.themeId);
+for (const [b, p] of POPUPS) {
+  document.getElementById(b).addEventListener('click', () => setPopupOpen(b, document.getElementById(p).classList.contains('hidden')));
+}
+document.addEventListener('click', e => {
+  if (!POPUPS.some(([b, p]) => document.getElementById(b).contains(e.target) || document.getElementById(p).contains(e.target))) setPopupOpen('', false);
+});
+addEventListener('resize', () => setPopupOpen('', false));
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const open = POPUPS.find(([, p]) => !document.getElementById(p).classList.contains('hidden'));
+  if (!open) return;
+  setPopupOpen('', false);
+  document.getElementById(open[0]).focus();
 });
 
 document.getElementById('switchTuiBtn').addEventListener('click', () => {
@@ -437,14 +487,6 @@ async function pollProcesses() {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) pollProcesses();
 });
-
-function setProcPopoverOpen(open) {
-  const badge = document.getElementById('procBadge');
-  const pop = document.getElementById('procPopover');
-  if (!badge || !pop) return;
-  pop.classList.toggle('hidden', !open);
-  badge.setAttribute('aria-expanded', open ? 'true' : 'false');
-}
 
 function renderProcBadge() {
   const badge = document.getElementById('procBadge');
@@ -603,32 +645,6 @@ document.querySelectorAll('.restore-kill-bar').forEach(bar => {
     const btn = e.target.closest('.kill-app-btn');
     if (btn) handleForceKillClick(btn);
   });
-});
-
-document.getElementById('procBadge').addEventListener('click', e => {
-  e.stopPropagation();
-  const pop = document.getElementById('procPopover');
-  if (!pop) return;
-  setProcPopoverOpen(pop.classList.contains('hidden'));
-});
-
-document.addEventListener('click', e => {
-  const wrap = document.getElementById('procBadgeWrap');
-  const pop = document.getElementById('procPopover');
-  if (wrap && pop && !pop.classList.contains('hidden') && !wrap.contains(e.target)) {
-    setProcPopoverOpen(false);
-  }
-});
-
-document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  const backdrop = document.getElementById('modalBackdrop');
-  if (backdrop && !backdrop.classList.contains('hidden')) return;
-  const pop = document.getElementById('procPopover');
-  if (pop && !pop.classList.contains('hidden')) {
-    setProcPopoverOpen(false);
-    document.getElementById('procBadge').focus();
-  }
 });
 
 // ---- Accessible Modal (Focus Trap + Restore) & SSE Job Runner
@@ -3213,7 +3229,7 @@ async function loadRemoteList() {
     el.innerHTML = renderEmptyState(
       ICO.cloud,
       'Your server is not set up yet',
-      'Enter your server address, username and credentials above, then use Test connection.'
+      'Enter its address and sign-in under Connection, then use Test connection.'
     );
     return;
   }
@@ -3783,6 +3799,18 @@ function homeBothRow(d) {
   return `<li class="is-both"><b>${esc(d.title || 'Untitled chat')}</b><button class="btn btn-sm btn-secondary" type="button" data-compare="${esc(d.key)}" aria-label="Compare copies of ${esc(d.title)}">Compare</button><span>${esc(meta)}</span></li>`;
 }
 
+const HOME_RECENT = 8;
+
+function homeRecentHTML() {
+  const chats = (state.backupSessions || []).filter(s => !s.NoiseReason).sort((a, b) => new Date(b.Updated) - new Date(a.Updated)).slice(0, HOME_RECENT);
+  if (!chats.length) return '';
+  return `<section class="home-list home-recent"><h2>Recent chats</h2><ul>${chats.map(s => `<li>
+    <button class="recent-btn" type="button" data-read="${esc(s.Key)}">${esc(s.Title)}</button>
+    <time title="${esc(fmtDate(s.Updated))}">${esc(fmtAgo(s.Updated))}</time>
+    <span>${esc([s.Project, appPretty(s.Profile)].filter(Boolean).join(' · '))}</span></li>`).join('')}</ul>
+    <button class="link-btn" type="button" data-all-chats>See all chats</button></section>`;
+}
+
 function homeFolderRow(d) {
   return `<li class="is-both"><b>${esc(d.title || 'Untitled chat')}</b><button class="btn btn-sm btn-secondary" type="button" data-folder="${esc(d.key)}" aria-label="Choose folder for ${esc(d.title)}">Choose folder</button><span>${esc(d.project_path || d.project)}</span></li>`;
 }
@@ -3831,6 +3859,9 @@ document.getElementById('homeLists').addEventListener('click', e => {
     if (d) openCompare(d);
     return;
   }
+  const read = e.target.closest('[data-read]');
+  if (read) return openChatPreview(backupSessionByKey.get(read.dataset.read));
+  if (e.target.closest('[data-all-chats]')) return switchView('backup');
   const fold = e.target.closest('[data-folder]');
   if (fold) {
     const d = (latestSyncStatus?.remote_newer || []).find(x => x.key === fold.dataset.folder);
@@ -3866,8 +3897,9 @@ function renderHome() {
     <span class="app-tag ${appClass(p)}">${APP_MARK[appClass(p) === 'app-claude' ? 'claude' : 'ag']}${esc(appPretty(p))}</span>
     <time title="${esc(fmtDate(v.last))}">${v.last ? 'changed ' + esc(fmtAgo(v.last)) : ''}</time>
     <span>${plural(v.n, 'chat', 'chats')}</span></li>`);
+  lists.dataset.kind = 'idle';
   lists.innerHTML = appRows.length
-    ? homeListHTML('apps', 'On this computer', appRows)
+    ? homeListHTML('apps', 'On this computer', appRows) + homeRecentHTML()
     : '<p class="muted">No Claude or Antigravity chats found on this computer yet.</p>';
 
   if (!serverConfigured()) {
@@ -3924,6 +3956,8 @@ function renderHome() {
         ...waiting.map(d => homeDiffRow(d, d.remote_updated, 'waits until the app is closed')),
       ])
       + homeListHTML('folder', 'Needs a folder', needsFolder.map(homeFolderRow));
+    lists.dataset.kind = 'moving';
+    if (lists.childElementCount < 3) lists.insertAdjacentHTML('beforeend', homeRecentHTML());
   }
   if (moving) {
     homeSet('moving', plural(moving, 'chat to sync', 'chats to sync'), '', homeSync, 'Sync now', { up: up.length, down: bringIn.length, serverMeta });
@@ -4006,7 +4040,7 @@ function pickRows(title, list) {
 
 // ---- Keyboard shortcuts: single keys, only while nothing is being typed; can be turned off
 
-const SHORTCUTS = [['1 to 6', 'Go to a page, in menu order'], ['S', 'Sync, from any page'], ['/', 'Search your chats'], ['?', 'Show this list'], ['Esc', 'Close a dialog']];
+const SHORTCUTS = [['1 to 6', 'Go to a page, in menu order'], ['S', 'Sync, from any page'], ['/', 'Search your chats'], ['T', 'Next theme'], ['?', 'Show this list'], ['Esc', 'Close a dialog']];
 const shortcutsOn = () => { try { return localStorage.getItem('sb-shortcuts') !== 'off'; } catch { return true; } };
 
 function openShortcuts() {
@@ -4028,6 +4062,9 @@ document.addEventListener('keydown', e => {
   else if (e.key === '/') {
     switchView('backup');
     document.getElementById('backupSearch').focus();
+  } else if (e.key.toLowerCase() === 't') {
+    const at = THEMES.findIndex(t => t.id === document.documentElement.dataset.theme);
+    applyTheme(THEMES[(at + 1) % THEMES.length].id);
   } else if (e.key.toLowerCase() === 's') {
     switchView('home');
     document.getElementById('homeActionBtn').click();

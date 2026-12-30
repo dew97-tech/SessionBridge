@@ -49,6 +49,13 @@
           </button>
           <div id="procPopover" class="proc-popover hidden" role="region" aria-label="Running applications"></div>
         </div>
+          <div id="themeWrap" class="proc-wrap theme-wrap">
+            <button id="themeBtn" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="themePopover">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2a5.8 5.8 0 100 11.6c1 0 1.5-.7 1.5-1.4 0-1.2-.9-1.2-.9-2.1 0-.7.5-1.1 1.2-1.1h1.6c1.4 0 2.4-1 2.4-2.4C13.8 4.2 11.2 2.2 8 2.2z"/><path d="M5 7.6h.01M6.7 5.2h.01M9.7 5h.01"/></svg>
+              <span>Themes</span>
+            </button>
+            <div id="themePopover" class="proc-popover theme-popover hidden" role="group" aria-label="Themes"></div>
+          </div>
           <button id="switchTuiBtn" class="btn btn-ghost" type="button" title="Switch to the Terminal UI">
           <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
@@ -179,6 +186,7 @@
           </div>
           </div>
 
+          <div class="backup-side">
           <h2 id="backupDestHeading" class="section-heading">Destination and options</h2>
           <div class="panel dest-panel">
             <div class="dest-row">
@@ -238,7 +246,7 @@
               </fieldset>
             </div>
           </div>
-
+          </div>
         </section>
 
         <!-- RESTORE VIEW -->
@@ -368,10 +376,16 @@
                 </button>
               </div>
             </div>
+            <div class="split">
+            <div class="pane">
             <h2 id="preflightHeading" class="section-heading">Safety checks</h2>
             <div id="preflightCard" class="panel"></div>
+            </div>
+            <div class="pane">
             <h2 id="planHeading" class="section-heading">What will change</h2>
             <div id="planSummaryCard" class="panel"></div>
+            </div>
+            </div>
             <div class="action-bar selection-dock">
               <span class="dock-hint muted">Replaced files are moved to <code>.sessionbridge-prerestore-*</code>.</span>
               <div class="action-btns">
@@ -393,6 +407,8 @@
               <span class="btn-label">Test connection</span>
             </button>
           </div>
+          <div class="split">
+          <div class="pane">
           <h2 class="section-heading">Connection and encryption</h2>
           <div class="panel server-panel">
             <div class="server-enable-row">
@@ -488,6 +504,8 @@
             </div>
           </div>
 
+          </div>
+          <div class="pane">
           <div class="section-head">
             <h2>Backups on your server</h2>
             <button id="refreshRemoteListBtn" class="btn btn-ghost" type="button">
@@ -496,6 +514,8 @@
             </button>
           </div>
           <div id="remoteArchivesTable" class="panel archive-list-panel"></div>
+          </div>
+          </div>
         </section>
 
         <!-- HISTORY & ROLLBACK VIEW -->
@@ -513,8 +533,12 @@
               </button>
             </div>
           </div>
+          <div class="split">
+          <div class="pane">
           <h2 class="section-heading">What you can undo</h2>
           <div id="journalsList" class="panel table-panel"></div>
+          </div>
+          <div class="pane">
           <div class="section-head">
             <h2>Activity</h2>
             <button id="clearHistoryBtn" class="btn btn-sm btn-ghost btn-danger-ghost" type="button" disabled>
@@ -523,6 +547,8 @@
             </button>
           </div>
           <div id="historyTable" class="panel table-panel"></div>
+          </div>
+          </div>
         </section>
 
         <!-- PATHS & PRESETS VIEW -->
@@ -534,15 +560,12 @@
               <span>Save settings</span>
             </button>
           </div>
-          <h2 class="section-heading">Preferences</h2>
+          <div class="set-groups">
+          <div class="set-group"><h2 class="section-heading">Preferences</h2>
           <div class="panel">
-            <div class="settings-row">
-              <span id="themeLabel" class="field-label">Appearance</span>
-              <div id="themeSeg" class="seg-group" role="group" aria-labelledby="themeLabel">
-                <button class="seg-btn" type="button" data-theme-id="system">Match system</button>
-                <button class="seg-btn" type="button" data-theme-id="light">Light</button>
-                <button class="seg-btn" type="button" data-theme-id="dark">Dark</button>
-              </div>
+            <div class="settings-stack">
+              <span id="themeLabel" class="field-label">Theme</span>
+              <div id="themeCards" class="theme-cards" role="group" aria-labelledby="themeLabel"></div>
             </div>
             <div class="settings-row">
               <span class="field-label">Keyboard shortcuts</span>
@@ -557,7 +580,8 @@
               </label>
             </div>
           </div>
-          <div class="section-head">
+          </div>
+          <div class="set-group"><div class="section-head">
             <h2>Automatic sync</h2>
             <span id="autoSyncBadge" class="tag">Checking…</span>
           </div>
@@ -580,7 +604,8 @@
               </div>
             </div>
           </div>
-          <div class="section-head">
+          </div>
+          <div class="set-group"><div class="section-head">
             <h2>Matching folders on Windows and Linux</h2>
             <button id="syncPathMapBtn" class="btn btn-sm btn-secondary" type="button">
               <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/></svg>
@@ -598,11 +623,15 @@
               </button>
             </div>
           </div>
+          </div>
+          </div>
           <details id="advancedSettings" class="advanced">
             <summary><h2>Advanced</h2><span class="muted">App folders, presets, temporary folder, restart</span></summary>
-            <h2 class="section-heading">Where each app keeps its chats</h2>
+            <div class="set-groups">
+          <div class="set-group"><h2 class="section-heading">Where each app keeps its chats</h2>
           <div id="rootsList" class="panel"></div>
-            <h2 class="section-heading">Backup presets</h2>
+          </div>
+          <div class="set-group"><h2 class="section-heading">Backup presets</h2>
           <div class="panel">
             <div id="presetsList"></div>
             <div class="inline-add">
@@ -615,13 +644,15 @@
               </button>
             </div>
           </div>
-            <h2 class="section-heading">Temporary folder</h2>
+          </div>
+          <div class="set-group"><h2 class="section-heading">Temporary folder</h2>
             <div class="panel form-grid">
               <label>Temporary folder for backups (optional)
                 <input type="text" id="prefTempDir" placeholder="Uses the backup folder">
               </label>
             </div>
-            <div class="section-head">
+          </div>
+          <div class="set-group"><div class="section-head">
             <h2>Restart</h2>
           </div>
           <div class="panel app-panel">
@@ -630,6 +661,8 @@
               <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 11-1.5-3.7M13.2 2.6v2.9h-2.9"/></svg>
               <span>Relaunch</span>
             </button>
+          </div>
+          </div>
           </div>
           </details>
         </section>
