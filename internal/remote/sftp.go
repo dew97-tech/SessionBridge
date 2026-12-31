@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -276,12 +275,10 @@ func (c *Client) fetchCachedSidecar(fc *sftp.Client, remotePath, cacheDir, name 
 	if err != nil {
 		return nil, false
 	}
-	if bytes.HasPrefix(b, []byte(encMagic)) {
-		var plain bytes.Buffer
-		if err := decryptStream(bytes.NewReader(b), &plain, c.secrets.ArchivePassphrase); err != nil {
+	if IsEncrypted(b) {
+		if b, err = DecryptBytes(b, c.secrets.ArchivePassphrase); err != nil {
 			return nil, true
 		}
-		b = plain.Bytes()
 	}
 	m = nil
 	if json.Unmarshal(b, &m) != nil {
@@ -708,11 +705,12 @@ func verifyOrRecordHostKey(knownHostsPath, host string, key ssh.PublicKey) error
 	return err
 }
 
-// ReadPathMap fetches the shared Windows<->Linux PathMap from RemoteDir, returning nil, nil if absent.
-func (c *Client) ReadPathMap(ctx context.Context) (pathmap.Map, error) {
+// ReadPathMap fetches the shared Windows<->Linux PathMap from RemoteDir, returning a nil map if absent.
+// stale reports a plain copy left by an older version while encryption is on: the caller writes it back.
+func (c *Client) ReadPathMap(ctx context.Context) (m pathmap.Map, stale bool, err error) {
 	sc, fc, _, err := c.dial(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer sc.Close()
 	defer fc.Close()
@@ -721,27 +719,34 @@ func (c *Client) ReadPathMap(ctx context.Context) (pathmap.Map, error) {
 	rf, err := fc.Open(remotePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, false, nil
 		}
-		return nil, fmt.Errorf("open remote %s: %w", SharedPathMapName, err)
+		return nil, false, fmt.Errorf("open remote %s: %w", SharedPathMapName, err)
 	}
 	defer rf.Close()
 
 	b, err := io.ReadAll(io.LimitReader(rf, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read remote %s: %w", SharedPathMapName, err)
+		return nil, false, fmt.Errorf("read remote %s: %w", SharedPathMapName, err)
 	}
 	if strings.TrimSpace(string(b)) == "" {
-		return nil, nil
+		return nil, false, nil
 	}
-	var m pathmap.Map
+	stale = c.cfg.Encrypt
+	if IsEncrypted(b) {
+		if b, err = DecryptBytes(b, c.secrets.ArchivePassphrase); err != nil {
+			return nil, false, fmt.Errorf("read remote %s: %w", SharedPathMapName, err)
+		}
+		stale = false
+	}
 	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("parse remote %s: %w", SharedPathMapName, err)
+		return nil, false, fmt.Errorf("parse remote %s: %w", SharedPathMapName, err)
 	}
-	return m, nil
+	return m, stale, nil
 }
 
-// WritePathMap writes the shared Windows<->Linux PathMap atomically to RemoteDir.
+// WritePathMap writes the shared Windows<->Linux PathMap atomically to RemoteDir, encrypted when
+// uploads are: folder names say as much about a person as chat titles do.
 func (c *Client) WritePathMap(ctx context.Context, m pathmap.Map) error {
 	if m == nil {
 		m = pathmap.Map{}
@@ -751,6 +756,11 @@ func (c *Client) WritePathMap(ctx context.Context, m pathmap.Map) error {
 		return err
 	}
 	data = append(data, '\n')
+	if c.cfg.Encrypt {
+		if data, err = EncryptBytes(data, c.secrets.ArchivePassphrase); err != nil {
+			return err
+		}
+	}
 
 	sc, fc, _, err := c.dial(ctx)
 	if err != nil {

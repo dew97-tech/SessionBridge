@@ -244,7 +244,7 @@ func TestSFTPSharedPathMapRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	pm0, err := c.ReadPathMap(ctx)
+	pm0, _, err := c.ReadPathMap(ctx)
 	if err != nil || pm0 != nil {
 		t.Fatalf("expected nil,nil on missing shared-pathmap.json, got %+v %v", pm0, err)
 	}
@@ -254,9 +254,29 @@ func TestSFTPSharedPathMapRoundTrip(t *testing.T) {
 	if err := c.WritePathMap(ctx, want); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.ReadPathMap(ctx)
-	if err != nil || len(got) != 1 || got[0] != want[0] {
-		t.Fatalf("ReadPathMap got %+v (err=%v), want %+v", got, err, want)
+	got, stale, err := c.ReadPathMap(ctx)
+	if err != nil || stale || len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("ReadPathMap got %+v (stale=%v err=%v), want %+v", got, stale, err, want)
+	}
+
+	// Turning encryption on: the plain copy still reads, is reported as stale, and is unreadable once rewritten.
+	c.cfg.Encrypt, c.secrets.ArchivePassphrase = true, "vpc-pass"
+	if got, stale, err := c.ReadPathMap(ctx); err != nil || !stale || len(got) != 1 {
+		t.Fatalf("plain copy with encryption on: %+v stale=%v err=%v", got, stale, err)
+	}
+	if err := c.WritePathMap(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(remoteRoot, "shared", SharedPathMapName))
+	if err != nil || strings.Contains(string(b), "David") || strings.Contains(string(b), "linux") {
+		t.Fatalf("path map is readable on the server (err=%v): %q", err, b)
+	}
+	if got, stale, err := c.ReadPathMap(ctx); err != nil || stale || len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("encrypted path map: %+v stale=%v err=%v", got, stale, err)
+	}
+	c.secrets.ArchivePassphrase = "other"
+	if _, _, err := c.ReadPathMap(ctx); err == nil {
+		t.Fatal("wrong passphrase opened the path map")
 	}
 }
 

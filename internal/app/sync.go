@@ -151,7 +151,7 @@ func (s *Service) SyncPathMap(ctx context.Context) (*SyncPathMapResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	rem, err := c.ReadPathMap(ctx)
+	rem, stale, err := c.ReadPathMap(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func (s *Service) SyncPathMap(ctx context.Context) (*SyncPathMapResult, error) {
 		}
 	}
 	_, addedRemote := MergePathMaps(rem, merged)
-	if addedRemote > 0 || (rem == nil && len(merged) > 0) {
+	if addedRemote > 0 || stale || (rem == nil && len(merged) > 0) {
 		if err := c.WritePathMap(ctx, merged); err != nil {
 			return nil, err
 		}
