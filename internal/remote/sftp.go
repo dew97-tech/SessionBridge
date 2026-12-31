@@ -223,7 +223,7 @@ func (c *Client) List(ctx context.Context, cacheDir string) ([]RemoteArchive, er
 			continue
 		}
 		name := e.Name()
-		if err := validateRemoteName(name); err != nil {
+		if err := ValidateName(name); err != nil {
 			continue
 		}
 		isEnc := strings.HasSuffix(name, archive.Ext+EncryptedExt)
@@ -449,7 +449,7 @@ func uploadOne(fc *sftp.Client, localPath, remotePath, label string, prog progre
 // Download fetches remoteName into cacheDir, decrypts if needed, verifies SHA-256 checksums,
 // and returns the verified local .tar.zst path.
 func (c *Client) Download(ctx context.Context, remoteName, cacheDir string, prog progress.Func) (string, error) {
-	if err := validateRemoteName(remoteName); err != nil {
+	if err := ValidateName(remoteName); err != nil {
 		return "", err
 	}
 	if cacheDir == "" {
@@ -513,26 +513,32 @@ func (c *Client) Download(ctx context.Context, remoteName, cacheDir string, prog
 		return "", err
 	}
 
-	plainName := strings.TrimSuffix(remoteName, EncryptedExt)
+	return FinishDownload(dlPartial, cacheDir, remoteName, c.secrets.ArchivePassphrase, prog)
+}
+
+// FinishDownload turns a downloaded file into a usable local archive: it decrypts it if name says so,
+// checks every checksum, and moves it into cacheDir with its manifest. partial is always consumed.
+func FinishDownload(partial, cacheDir, name, passphrase string, prog progress.Func) (string, error) {
+	plainName := strings.TrimSuffix(name, EncryptedExt)
 	finalLocal := filepath.Join(cacheDir, plainName)
-	if strings.HasSuffix(remoteName, EncryptedExt) {
+	if strings.HasSuffix(name, EncryptedExt) {
 		progress.Emit(prog, progress.Event{Stage: "Decrypting", Label: plainName})
 		decTmp := finalLocal + ".dec.partial"
-		if err := DecryptFile(dlPartial, decTmp, c.secrets.ArchivePassphrase); err != nil {
-			_ = os.Remove(dlPartial)
+		err := DecryptFile(partial, decTmp, passphrase)
+		_ = os.Remove(partial)
+		if err != nil {
 			_ = os.Remove(decTmp)
 			return "", err
 		}
-		_ = os.Remove(dlPartial)
-		dlPartial = decTmp
+		partial = decTmp
 	}
 
-	if _, err := archive.VerifyWithProgress(dlPartial, prog); err != nil {
-		_ = os.Remove(dlPartial)
+	if _, err := archive.VerifyWithProgress(partial, prog); err != nil {
+		_ = os.Remove(partial)
 		return "", fmt.Errorf("downloaded archive failed verification: %w", err)
 	}
-	if err := os.Rename(dlPartial, finalLocal); err != nil {
-		_ = os.Remove(dlPartial)
+	if err := os.Rename(partial, finalLocal); err != nil {
+		_ = os.Remove(partial)
 		return "", err
 	}
 	if m, err := archive.ReadManifest(finalLocal); err == nil {
@@ -545,7 +551,7 @@ func (c *Client) Download(ctx context.Context, remoteName, cacheDir string, prog
 
 // Delete removes remoteName and its sidecar from RemoteDir.
 func (c *Client) Delete(ctx context.Context, remoteName string) error {
-	if err := validateRemoteName(remoteName); err != nil {
+	if err := ValidateName(remoteName); err != nil {
 		return err
 	}
 	sc, fc, _, err := c.dial(ctx)
@@ -796,7 +802,8 @@ func (c *Client) WritePathMap(ctx context.Context, m pathmap.Map) error {
 	return nil
 }
 
-func validateRemoteName(name string) error {
+// ValidateName refuses names that could leave the folder they are used in.
+func ValidateName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") || path.Base(name) != name || filepath.Base(name) != name {
 		return fmt.Errorf("invalid remote file name %q", name)
 	}
