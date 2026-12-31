@@ -25,10 +25,10 @@ var (
 const maxAttempts = 5
 
 var (
-	ErrFull          = errors.New("google drive is full")
-	ErrFolderMissing = errors.New("the google drive backup folder was deleted or moved to the trash")
-	errNotFound      = errors.New("not found in google drive")
-	errExists        = errors.New("already in google drive")
+	ErrFull          = errors.New("Google Drive is full")
+	ErrFolderMissing = errors.New("the Google Drive backup folder was deleted or moved to the trash")
+	errNotFound      = errors.New("not found in Google Drive")
+	errExists        = errors.New("already in Google Drive")
 )
 
 // Tokens provides access tokens; *googleauth.Source implements it.
@@ -45,7 +45,7 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string {
-	return fmt.Sprintf("google drive answered %d %s: %s", e.Status, e.Reason, e.Message)
+	return fmt.Sprintf("Google Drive answered %d %s: %s", e.Status, e.Reason, e.Message)
 }
 
 // Unwrap gives the answers callers act on a name.
@@ -185,7 +185,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 		}
 		if out != nil {
 			if err := json.NewDecoder(io.LimitReader(res.Body, 32<<20)).Decode(out); err != nil {
-				return nil, "", fmt.Errorf("read google drive's answer: %w", err)
+				return nil, "", fmt.Errorf("read Google Drive's answer: %w", err)
 			}
 		}
 		return res.Header, "", nil
@@ -248,7 +248,7 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 // validID guards the places where an ID becomes part of an address, a query or a file name.
 func validID(id string) error {
 	if !idPattern.MatchString(id) {
-		return fmt.Errorf("invalid google drive id %q", id)
+		return fmt.Errorf("invalid Google Drive id %q", id)
 	}
 	return nil
 }
@@ -304,7 +304,7 @@ func (c *Client) newIDs(ctx context.Context, n int) ([]string, error) {
 		return nil, err
 	}
 	if len(out.IDs) != n {
-		return nil, fmt.Errorf("google drive offered %d ids instead of %d", len(out.IDs), n)
+		return nil, fmt.Errorf("Google Drive offered %d ids instead of %d", len(out.IDs), n)
 	}
 	return out.IDs, nil
 }

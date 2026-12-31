@@ -110,7 +110,7 @@ func (c *Client) Account(ctx context.Context) (*Account, error) {
 		return nil, err
 	}
 	if out.User.ID == "" {
-		return nil, errors.New("google drive did not say which account is signed in")
+		return nil, errors.New("Google Drive did not say which account is signed in")
 	}
 	return &Account{ID: out.User.ID, Email: out.User.Email, Used: out.Quota.Usage, Limit: out.Quota.Limit}, nil
 }
@@ -340,7 +340,7 @@ func parseIndex(b []byte) *index {
 // readSmall downloads a file that fits in memory.
 func (c *Client) readSmall(ctx context.Context, f *file) ([]byte, error) {
 	if f.Size > maxSmallFile {
-		return nil, fmt.Errorf("%s in google drive is too large", f.Name)
+		return nil, fmt.Errorf("%s in Google Drive is too large", f.Name)
 	}
 	tmp, err := os.CreateTemp("", "sessionbridge-drive-*")
 	if err != nil {
@@ -417,7 +417,7 @@ func (c *Client) lookup(ctx context.Context, name, cacheDir string) (*backup, er
 	}
 	b, ok := named(all)[name]
 	if !ok {
-		return nil, fmt.Errorf("%s is not in the google drive folder %s", name, c.opt.FolderName)
+		return nil, fmt.Errorf("%s is not in the Google Drive folder %s", name, c.opt.FolderName)
 	}
 	return &b, nil
 }
@@ -494,7 +494,7 @@ func (c *Client) Upload(ctx context.Context, localArchivePath string, prog progr
 		_ = c.trash(tidy, ids...)
 		return "", err
 	}
-	c.tidy(ctx, name, set, m.CreatedUTC)
+	c.tidy(ctx, set, name, m)
 	return c.where(name + remote.EncryptedExt), nil
 }
 
@@ -510,7 +510,7 @@ func inMemory(b []byte) source {
 // tidy runs after an upload: it retires the previous version of the same archive, what is left of
 // uploads that never finished, and old backups beyond KeepLast. The new backup is safe already, so
 // problems here wait for the next time.
-func (c *Client) tidy(ctx context.Context, name, set string, created time.Time) {
+func (c *Client) tidy(ctx context.Context, set, name string, m *archive.Manifest) {
 	all, err := c.backups(ctx, c.opt.CacheDir)
 	if err != nil {
 		return
@@ -519,8 +519,7 @@ func (c *Client) tidy(ctx context.Context, name, set string, created time.Time) 
 	bySet := map[string]backup{}
 	for _, b := range all {
 		s := b.archive.Properties[propSet]
-		// The name alone is not enough: two computers called the same may back up in the same minute.
-		replaced := s != set && b.index != nil && b.index.Name == name && b.index.Manifest.CreatedUTC.Equal(created)
+		replaced := s != set && b.index != nil && b.index.Name == name && isNewerVersion(m, b.index.Manifest)
 		unfinished := b.indexFile == nil && time.Since(b.archive.Created) > unfinishedAfter
 		if replaced || unfinished {
 			_ = c.remove(ctx, b)
@@ -536,6 +535,24 @@ func (c *Client) tidy(ctx context.Context, name, set string, created time.Time) 
 	for _, s := range remote.Prunable(keep, c.opt.KeepLast) {
 		_ = c.remove(ctx, bySet[s])
 	}
+}
+
+// isNewerVersion reports whether m is old uploaded again, possibly with chats cleaned out of it. The
+// name does not tell: two computers called the same may make different backups in the same minute.
+func isNewerVersion(m, old *archive.Manifest) bool {
+	if m.Host != old.Host || m.OS != old.OS || !m.CreatedUTC.Equal(old.CreatedUTC) {
+		return false
+	}
+	had := make(map[string]string, len(old.Files))
+	for _, f := range old.Files {
+		had[f.Path] = f.SHA256
+	}
+	for _, f := range m.Files {
+		if had[f.Path] != f.SHA256 {
+			return false
+		}
+	}
+	return true
 }
 
 // remove takes the index first, so a half-removed backup counts as unfinished.
@@ -579,7 +596,7 @@ func (c *Client) Download(ctx context.Context, name, cacheDir string, prog progr
 	if err == nil {
 		var sum string
 		if _, sum, err = archive.HashFile(partial); err == nil && sum != b.index.SHA256 {
-			err = errors.New("checksum mismatch: the backup in google drive is not the one that was uploaded")
+			err = errors.New("checksum mismatch: the backup in Google Drive is not the one that was uploaded")
 		}
 	}
 	if err != nil {

@@ -28,6 +28,11 @@ func Confirm(title, body string) (bool, error) {
 	return strings.TrimSpace(string(out)) == "sync", nil
 }
 
+// Notify shows a desktop notification and does not wait for an answer.
+func Notify(title, body string) error {
+	return exec.Command("notify-send", "--app-name=SessionBridge", title, body).Run()
+}
+
 var errPickerUnavailable = errors.New("native folder picker unavailable (install zenity or kdialog)")
 
 func pickFolderNative(title, initial string) (path string, cancelled bool, err error) {

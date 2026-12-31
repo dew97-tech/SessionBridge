@@ -20,8 +20,9 @@ import (
 const MinDrivePassphrase = 12
 
 var (
-	errDriveNotConnected = errors.New("google drive is not connected")
-	errDrivePassphrase   = fmt.Errorf("google drive needs a backup passphrase of at least %d characters", MinDrivePassphrase)
+	errDriveNotConnected = errors.New("Google Drive is not connected")
+	errWrongPassphrase   = errors.New("wrong passphrase: it opens none of the backups in this folder")
+	errDrivePassphrase   = fmt.Errorf("Google Drive needs a backup passphrase of at least %d characters", MinDrivePassphrase)
 )
 
 // DriveStatus is what this computer knows about Google Drive without asking Google.
@@ -168,14 +169,17 @@ func (s *Service) driveClient(opt gdrive.Options) (*gdrive.Client, error) {
 	return gdrive.New(s.driveSource, opt), nil
 }
 
-// driveStore is the Google Drive side of remoteClient.
-func (s *Service) driveStore(r config.RemoteConfig) (*gdrive.Client, error) {
-	if !r.Configured() {
-		return nil, errors.New("no google drive folder is chosen for backups")
-	}
+func (s *Service) archivePassphrase() string {
 	s.mu.RLock()
-	pass := s.secrets.ArchivePassphrase
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
+	return s.secrets.ArchivePassphrase
+}
+
+// driveStore is the Google Drive side of remoteClient.
+func (s *Service) driveStore(r config.RemoteConfig, pass string) (*gdrive.Client, error) {
+	if !r.Configured() {
+		return nil, errors.New("no Google Drive folder is chosen for backups")
+	}
 	if utf8.RuneCountInString(pass) < MinDrivePassphrase {
 		return nil, errDrivePassphrase
 	}
@@ -203,8 +207,14 @@ func (s *Service) CreateDriveFolder(ctx context.Context, name string) (*gdrive.F
 	return c.CreateFolder(ctx, name)
 }
 
-// UseDriveFolder makes a Drive folder the place for backups, restores and sync.
-func (s *Service) UseDriveFolder(ctx context.Context, id string) (*DriveFolderInfo, error) {
+// UseDriveFolder makes a Drive folder the place for backups, restores and sync. newPass replaces the
+// saved passphrase, unless it is nil. Nothing is saved when the passphrase opens none of the backups
+// already there, because new ones would then be unreadable for the user's other computers.
+func (s *Service) UseDriveFolder(ctx context.Context, id string, newPass *string) (*DriveFolderInfo, error) {
+	pass := s.archivePassphrase()
+	if newPass != nil {
+		pass = *newPass
+	}
 	c, err := s.driveClient(gdrive.Options{})
 	if err != nil {
 		return nil, err
@@ -216,15 +226,12 @@ func (s *Service) UseDriveFolder(ctx context.Context, id string) (*DriveFolderIn
 	cfg := s.Config()
 	cfg.Remote.Protocol, cfg.Remote.Enabled = config.ProtocolDrive, true
 	cfg.Remote.Drive.FolderID, cfg.Remote.Drive.FolderName = f.ID, f.Name
-	store, err := s.driveStore(cfg.Remote)
+	store, err := s.driveStore(cfg.Remote, pass)
 	if err != nil {
 		return nil, err
 	}
-	list, err := store.List(ctx, s.remoteCacheDir())
+	list, err := store.List(ctx, "") // without the cache, which holds what an earlier passphrase opened
 	if err != nil {
-		return nil, err
-	}
-	if err := s.SaveConfig(cfg); err != nil {
 		return nil, err
 	}
 	info := &DriveFolderInfo{Folder: *f, Backups: len(list)}
@@ -232,6 +239,17 @@ func (s *Service) UseDriveFolder(ctx context.Context, id string) (*DriveFolderIn
 		if a.Locked {
 			info.Locked++
 		}
+	}
+	if info.Backups > 0 && info.Locked == info.Backups {
+		return nil, errWrongPassphrase
+	}
+	if newPass != nil {
+		if err := s.UpdateSecrets(nil, nil, newPass); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.SaveConfig(cfg); err != nil {
+		return nil, err
 	}
 	return info, nil
 }
@@ -281,7 +299,7 @@ func (s *Service) DisconnectDrive(ctx context.Context, everywhere bool) error {
 // GeneratePassphrase returns a passphrase nobody can guess, in groups that are easy to copy by hand.
 func GeneratePassphrase() string {
 	const letters = "abcdefghjkmnpqrstvwxyz0123456789" // 32, without look-alikes i, l, o, u
-	var b [24]byte                                        // 120 bits
+	var b [24]byte                                     // 120 bits
 	_, _ = rand.Read(b[:])
 	var out strings.Builder
 	for i, v := range b {

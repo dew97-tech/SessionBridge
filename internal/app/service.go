@@ -1002,7 +1002,7 @@ func (s *Service) RunPreset(ctx context.Context, name string, prog progress.Func
 // remoteClient returns the configured place for backups.
 func (s *Service) remoteClient() (remote.Store, error) {
 	if r := s.Config().Remote; r.IsDrive() {
-		return s.driveStore(r)
+		return s.driveStore(r, s.archivePassphrase())
 	}
 	return s.sftpClient()
 }

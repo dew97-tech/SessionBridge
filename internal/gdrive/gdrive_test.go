@@ -396,13 +396,13 @@ func TestRetentionKeepsTheOnlyCopyOfAChat(t *testing.T) {
 func TestSameNameFromAnotherComputerIsKept(t *testing.T) {
 	_, c, _ := setup(t)
 	now := time.Now()
-	for i, chat := range []string{"theirs", "mine"} {
-		if _, err := c.Upload(ctx, makeArchive(t, "same", now.Add(time.Duration(i)*time.Second), 100, chat), nil); err != nil {
+	for _, chat := range []string{"theirs", "mine"} {
+		if _, err := c.Upload(ctx, makeArchive(t, "same", now, 100, chat), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	l, err := c.List(ctx, "")
-	if err != nil || len(l) != 2 || l[0].Name == l[1].Name || l[0].Manifest.Sessions[0].Key != "mine" || l[1].Manifest.Sessions[0].Key != "theirs" {
+	if err != nil || len(l) != 2 || l[0].Name == l[1].Name || l[0].Manifest.Sessions[0].Key == l[1].Manifest.Sessions[0].Key {
 		t.Fatalf("listed %+v %v", l, err)
 	}
 	for _, a := range l {

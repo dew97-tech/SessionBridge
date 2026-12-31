@@ -29,7 +29,7 @@ type source struct {
 	sha256 string
 }
 
-var errSessionGone = errors.New("google drive forgot this upload")
+var errSessionGone = errors.New("Google Drive forgot this upload")
 
 // put uploads src as the new file f. The ID in f makes it safe to repeat: whatever fails on the way,
 // there is never a second copy.
@@ -59,7 +59,7 @@ func (c *Client) check(ctx context.Context, stored *file, src source) error {
 	}
 	if stored.Size != src.size || (stored.SHA256 != "" && !strings.EqualFold(stored.SHA256, src.sha256)) {
 		_ = c.trash(ctx, stored.ID)
-		return errors.New("google drive stored something else than was uploaded: try again")
+		return errors.New("Google Drive stored something else than was uploaded: try again")
 	}
 	return nil
 }
@@ -99,7 +99,7 @@ func (c *Client) putOnce(ctx context.Context, f newFile, src source, onBytes fun
 		}
 		if failures >= maxAttempts {
 			if err == nil {
-				err = errors.New("google drive accepts no more of this upload")
+				err = errors.New("Google Drive accepts no more of this upload")
 			}
 			return nil, err
 		}
@@ -176,7 +176,7 @@ func (c *Client) putPart(ctx context.Context, session string, src source, offset
 	case http.StatusOK, http.StatusCreated:
 		var f file
 		if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&f); err != nil {
-			return nil, 0, "", fmt.Errorf("read google drive's answer: %w", err)
+			return nil, 0, "", fmt.Errorf("read Google Drive's answer: %w", err)
 		}
 		return &f, src.size, "", nil
 	case http.StatusPermanentRedirect: // 308: more to send

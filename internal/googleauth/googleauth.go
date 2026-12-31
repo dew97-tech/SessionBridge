@@ -38,11 +38,11 @@ const (
 
 var (
 	ErrNoClient     = errors.New("this build has no Google client: put " + ClientFile + " in the SessionBridge config folder")
-	ErrReconnect    = errors.New("google no longer accepts the saved sign-in: connect Google Drive again")
-	ErrDenied       = errors.New("google sign-in was cancelled")
-	ErrBlocked      = errors.New("google sign-in was blocked by the administrator of this account")
-	ErrMissingScope = errors.New("google drive access was not granted: tick the Google Drive box on the Google page")
-	ErrTimeout      = errors.New("google sign-in was not finished in time")
+	ErrReconnect    = errors.New("Google no longer accepts the saved sign-in: connect Google Drive again")
+	ErrDenied       = errors.New("Google sign-in was cancelled")
+	ErrBlocked      = errors.New("Google sign-in was blocked by the administrator of this account")
+	ErrMissingScope = errors.New("Google Drive access was not granted: tick the Google Drive box on the Google page")
+	ErrTimeout      = errors.New("Google sign-in was not finished in time")
 )
 
 // Google's addresses. Variables only so tests can point them at a fake.
@@ -146,7 +146,7 @@ func (c Client) Connect(ctx context.Context, open func(pageURL string)) (*Source
 	case "admin_policy_enforced", "org_internal":
 		return nil, ErrBlocked
 	default:
-		return nil, fmt.Errorf("google refused the sign-in (%q)", cb.err)
+		return nil, fmt.Errorf("Google refused the sign-in (%q)", cb.err)
 	}
 
 	tok, err := conf.Exchange(withHTTP(ctx), cb.code, oauth2.VerifierOption(verifier))
@@ -158,7 +158,7 @@ func (c Client) Connect(ctx context.Context, open func(pageURL string)) (*Source
 		return nil, ErrMissingScope
 	}
 	if tok.RefreshToken == "" {
-		return nil, errors.New("google sent no lasting sign-in: try to connect again")
+		return nil, errors.New("Google sent no lasting sign-in: try to connect again")
 	}
 	return &Source{client: c, refresh: tok.RefreshToken, tok: tok}, nil
 }
@@ -208,10 +208,10 @@ func tokenError(err error) error {
 			return ErrReconnect
 		}
 		if re.ErrorCode == "invalid_client" || re.ErrorCode == "unauthorized_client" {
-			return fmt.Errorf("google does not know this app's client (%s): check %s", re.ErrorCode, ClientFile)
+			return fmt.Errorf("Google does not know this app's client (%s): check %s", re.ErrorCode, ClientFile)
 		}
 		if re.Response != nil {
-			return fmt.Errorf("google sign-in service answered %s %s", re.Response.Status, re.ErrorCode)
+			return fmt.Errorf("Google sign-in service answered %s %s", re.Response.Status, re.ErrorCode)
 		}
 	}
 	return fmt.Errorf("reach Google's sign-in service: %w", err)
@@ -281,5 +281,5 @@ func Revoke(ctx context.Context, refreshToken string) error {
 	if e.Error == "invalid_token" { // already ended
 		return nil
 	}
-	return fmt.Errorf("google did not end the sign-in (%s %s)", res.Status, e.Error)
+	return fmt.Errorf("Google did not end the sign-in (%s %s)", res.Status, e.Error)
 }

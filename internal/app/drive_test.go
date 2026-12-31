@@ -73,7 +73,7 @@ func TestDriveSyncBetweenTwoComputers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info, err := a.UseDriveFolder(ctx, f.ID); err != nil || info.Backups != 0 {
+	if info, err := a.UseDriveFolder(ctx, f.ID, nil); err != nil || info.Backups != 0 {
 		t.Fatalf("use folder: %+v %v", info, err)
 	}
 	cfg := a.Config()
@@ -103,12 +103,15 @@ func TestDriveSyncBetweenTwoComputers(t *testing.T) {
 	if err != nil || len(folders) != 1 || folders[0].ID != f.ID {
 		t.Fatalf("second computer sees %+v %v", folders, err)
 	}
-	if info, err := b.UseDriveFolder(ctx, f.ID); err != nil || info.Backups != 1 || info.Locked != 1 {
-		t.Fatalf("wrong passphrase not noticed: %+v %v", info, err)
+	if _, err := b.UseDriveFolder(ctx, f.ID, nil); !errors.Is(err, errWrongPassphrase) || b.Config().Remote.IsDrive() {
+		t.Fatalf("wrong passphrase not noticed: %v", err)
 	}
-	right := drivePass
-	if err := b.UpdateSecrets(nil, nil, &right); err != nil {
-		t.Fatal(err)
+	wrong, right := "yet another passphrase", drivePass
+	if _, err := b.UseDriveFolder(ctx, f.ID, &wrong); !errors.Is(err, errWrongPassphrase) || b.archivePassphrase() == wrong {
+		t.Fatalf("wrong new passphrase: %v", err)
+	}
+	if info, err := b.UseDriveFolder(ctx, f.ID, &right); err != nil || info.Backups != 1 || info.Locked != 0 {
+		t.Fatalf("right passphrase: %+v %v", info, err)
 	}
 	res, err = b.RunSync(ctx, SyncRequest{}, nil)
 	if err != nil || res.PulledSessions != 1 || res.PushedSessions != 1 {
@@ -157,17 +160,17 @@ func TestDriveNeedsAccountFolderAndPassphrase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.UseDriveFolder(ctx, f.ID); !errors.Is(err, errDrivePassphrase) || svc.Config().Remote.IsDrive() {
+	if _, err := svc.UseDriveFolder(ctx, f.ID, nil); !errors.Is(err, errDrivePassphrase) || svc.Config().Remote.IsDrive() {
 		t.Fatalf("short passphrase: %v", err)
 	}
 	long := drivePass
 	if err := svc.UpdateSecrets(nil, nil, &long); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.UseDriveFolder(ctx, "id-999"); !errors.Is(err, gdrive.ErrFolderMissing) {
+	if _, err := svc.UseDriveFolder(ctx, "id-999", nil); !errors.Is(err, gdrive.ErrFolderMissing) {
 		t.Fatalf("unknown folder: %v", err)
 	}
-	if _, err := svc.UseDriveFolder(ctx, f.ID); err != nil {
+	if _, err := svc.UseDriveFolder(ctx, f.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if st := svc.DriveStatus(); !st.Available || !st.Connected || !st.Active || st.TokenInFile || st.Email != "me@example.com" || st.FolderName != "Personal" {
@@ -212,7 +215,7 @@ func TestDriveDisconnect(t *testing.T) {
 			}
 			l = append(l, *f)
 		}
-		if _, err := svc.UseDriveFolder(ctx, l[0].ID); err != nil {
+		if _, err := svc.UseDriveFolder(ctx, l[0].ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		return svc.Config().Remote.Drive.AccountID
@@ -288,5 +291,34 @@ func TestGeneratePassphrase(t *testing.T) {
 	a, b := GeneratePassphrase(), GeneratePassphrase()
 	if a == b || len(a) != 29 || len(a) < MinDrivePassphrase {
 		t.Fatalf("%q %q", a, b)
+	}
+}
+
+func TestDriveCleanReplacesTheStoredBackup(t *testing.T) {
+	googletest.Start(t)
+	keyring.MockInit()
+	ctx := context.Background()
+	svc, _ := driveMachine(t, "keep", "drop")
+	connectDrive(t, svc, drivePass)
+	f, err := svc.CreateDriveFolder(ctx, "Work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UseDriveFolder(ctx, f.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunSync(ctx, SyncRequest{Push: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	l, err := svc.RemoteList(ctx)
+	if err != nil || len(l) != 1 || len(l[0].Manifest.Sessions) != 2 {
+		t.Fatalf("before: %+v %v", l, err)
+	}
+	if _, err := svc.CleanArchive(ctx, CleanArchiveRequest{RemoteName: l[0].Name, RemoveKeys: []string{"claude-code:drop"}, ReplaceRemote: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := svc.RemoteList(ctx)
+	if err != nil || len(after) != 1 || after[0].Name != l[0].Name || len(after[0].Manifest.Sessions) != 1 {
+		t.Fatalf("after: %+v %v", after, err)
 	}
 }
