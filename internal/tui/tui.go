@@ -815,7 +815,7 @@ func (m model) keyArchives(s string) (tea.Model, tea.Cmd) {
 		if m.acursor < len(m.archives) {
 			a := m.archives[m.acursor]
 			if a.isRemote && m.svc != nil {
-				if m.svc.Config().Remote.Encrypt && !a.encrypted && m.plainOK != a.remoteName {
+				if m.svc.Config().Remote.Encrypts() && !a.encrypted && m.plainOK != a.remoteName {
 					m.plainOK = a.remoteName
 					m.status = "this backup is not encrypted, but encryption is on; press Enter again only if you made it yourself"
 					return m, nil

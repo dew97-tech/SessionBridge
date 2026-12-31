@@ -577,32 +577,33 @@ func (c *Client) enforceRetention(fc *sftp.Client) {
 			sidecars[e.Name()] = e
 		}
 	}
-	var archs []retainItem
+	var archs []RetainItem
 	for _, e := range entries {
 		if e.IsDir() || !(strings.HasSuffix(e.Name(), archive.Ext) || strings.HasSuffix(e.Name(), archive.Ext+EncryptedExt)) {
 			continue
 		}
-		it := retainItem{Name: e.Name(), Time: e.ModTime()}
+		it := RetainItem{Name: e.Name(), Time: e.ModTime()}
 		sc := archive.SidecarPath(strings.TrimSuffix(e.Name(), EncryptedExt))
 		if info, ok := sidecars[sc]; ok {
 			it.Manifest, _ = c.fetchCachedSidecar(fc, path.Join(remoteDir, sc), "", sc, info)
 		}
 		archs = append(archs, it)
 	}
-	for _, name := range prunable(archs, keep) {
+	for _, name := range Prunable(archs, keep) {
 		_ = fc.Remove(path.Join(remoteDir, name))
 		_ = fc.Remove(path.Join(remoteDir, archive.SidecarPath(strings.TrimSuffix(name, EncryptedExt))))
 	}
 }
 
-type retainItem struct {
+// RetainItem is one stored archive, as retention sees it.
+type RetainItem struct {
 	Name     string
 	Time     time.Time
 	Manifest *archive.Manifest // nil: contents unknown, never pruned
 }
 
-// prunable returns archives beyond the newest keep whose every session is covered by a surviving archive.
-func prunable(archs []retainItem, keep int) []string {
+// Prunable returns archives beyond the newest keep whose every session is covered by a surviving archive.
+func Prunable(archs []RetainItem, keep int) []string {
 	if keep <= 0 || len(archs) <= keep {
 		return nil
 	}

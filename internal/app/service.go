@@ -184,8 +184,11 @@ func (s *Service) InvalidateRemoteCache() {
 }
 
 func (s *Service) remoteCacheID() string {
-	cfg := s.Config()
-	return fmt.Sprintf("%s:%d:%s:%s", cfg.Remote.Host, cfg.Remote.Port, cfg.Remote.User, cfg.Remote.RemoteDir)
+	r := s.Config().Remote
+	if r.IsDrive() {
+		return "gdrive:" + r.Drive.AccountID + ":" + r.Drive.FolderID
+	}
+	return fmt.Sprintf("%s:%d:%s:%s", r.Host, r.Port, r.User, r.RemoteDir)
 }
 
 // SetProcHooks overrides process listing and termination (primarily for tests).
@@ -482,7 +485,7 @@ func (s *Service) ListLocalArchives(dest string) ([]LocalArchive, error) {
 // file in the configured your server folder. Best-effort: if your server is
 // unconfigured, unreachable, or slow, list is returned unchanged.
 func (s *Service) AnnotateLocalArchivesWithVPS(ctx context.Context, list []LocalArchive) []LocalArchive {
-	if len(list) == 0 || s.Config().Remote.Host == "" {
+	if len(list) == 0 || !s.Config().Remote.Configured() {
 		return list
 	}
 	key := s.remoteCacheID()
@@ -991,7 +994,12 @@ func (s *Service) RunPreset(ctx context.Context, name string, prog progress.Func
 	}, prog)
 }
 
-func (s *Service) remoteClient() (*remote.Client, error) {
+// remoteClient returns the configured place for backups.
+func (s *Service) remoteClient() (remote.Store, error) {
+	return s.sftpClient()
+}
+
+func (s *Service) sftpClient() (*remote.Client, error) {
 	s.mu.RLock()
 	cfg, sec, kp := s.cfg.Remote, s.secrets, config.KnownHostsPath(s.cfgPath)
 	s.mu.RUnlock()
@@ -1059,7 +1067,7 @@ func (s *Service) RemoteDownload(ctx context.Context, remoteName string, allowPl
 	if err != nil {
 		return "", err
 	}
-	if s.Config().Remote.Encrypt && !allowPlain && !strings.HasSuffix(remoteName, remote.EncryptedExt) {
+	if s.Config().Remote.Encrypts() && !allowPlain && !strings.HasSuffix(remoteName, remote.EncryptedExt) {
 		return "", remote.ErrPlainArchive
 	}
 	cacheDir := filepath.Join(filepath.Dir(s.cfgPath), "remote-cache")

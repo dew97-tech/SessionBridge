@@ -189,7 +189,10 @@ type remoteLatest struct {
 
 // RenameRemoteFolder renames the remote backup directory on your server and saves the new path in config.json.
 func (s *Service) RenameRemoteFolder(ctx context.Context, newDir string) (string, error) {
-	c, err := s.remoteClient()
+	if s.Config().Remote.IsDrive() {
+		return "", errors.New("rename the folder in Google Drive itself; SessionBridge keeps following it")
+	}
+	c, err := s.sftpClient()
 	if err != nil {
 		return "", err
 	}
@@ -217,14 +220,13 @@ func (s *Service) RenameRemoteFolder(ctx context.Context, newDir string) (string
 func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 	cfg := s.Config()
 	st := &SyncStatus{
-		Configured:   cfg.Remote.Host != "" && cfg.Remote.Enabled,
-		RemoteHost:   cfg.Remote.Host,
-		RemoteDir:    cfg.Remote.RemoteDir,
+		Configured:   cfg.Remote.Configured() && cfg.Remote.Enabled,
+		RemoteHost:   cfg.Remote.Place(),
+		RemoteDir:    cfg.Remote.Folder(),
 		CheckedAt:    time.Now().UTC(),
 		PathMapPairs: len(cfg.PathMap),
 	}
-	if cfg.Remote.Host == "" || !cfg.Remote.Enabled {
-		st.Configured = false
+	if !st.Configured {
 		return st, nil
 	}
 
@@ -269,7 +271,7 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 			continue
 		}
 		latest := latestRemote
-		if cfg.Remote.Encrypt && !ra.Encrypted {
+		if cfg.Remote.Encrypts() && !ra.Encrypted {
 			latest = latestUnencrypted
 		}
 		for _, se := range ra.Manifest.Sessions {
@@ -434,8 +436,8 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 	if err != nil {
 		return nil, err
 	}
-	if !st.Configured && s.Config().Remote.Host == "" {
-		return nil, errors.New("no server is configured")
+	if !st.Configured && !s.Config().Remote.Configured() {
+		return nil, errors.New("no place for backups is set up: connect a server or Google Drive first")
 	}
 	if len(req.Only) > 0 {
 		skip := func(d SyncSessionDiff) bool { return !slices.Contains(req.Only, d.Key) }

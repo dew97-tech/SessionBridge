@@ -45,11 +45,26 @@ type Preset struct {
 	OnConflict string   `json:"on_conflict,omitempty"`
 }
 
-// RemoteConfig holds non-secret settings for server (SFTP) sync.
+// Remote protocols: where backups are stored outside this computer.
+const (
+	ProtocolSFTP  = "sftp"
+	ProtocolDrive = "gdrive"
+)
+
+// DriveConfig says which Google account and Drive folder hold the backups. The sign-in itself is a
+// secret and lives in the system keyring.
+type DriveConfig struct {
+	AccountID    string `json:"account_id,omitempty"`
+	AccountEmail string `json:"account_email,omitempty"`
+	FolderID     string `json:"folder_id,omitempty"`
+	FolderName   string `json:"folder_name,omitempty"`
+}
+
+// RemoteConfig holds non-secret settings for the place that keeps backups: a server or Google Drive.
 type RemoteConfig struct {
 	Enabled   bool   `json:"enabled"`
 	Provider  string `json:"provider"`  // default "HOSTTIER"
-	Protocol  string `json:"protocol"`  // "sftp"
+	Protocol  string `json:"protocol"`  // "sftp" or "gdrive"
 	Host      string `json:"host"`
 	Port      int    `json:"port"`      // default 22
 	User      string `json:"user"`
@@ -58,6 +73,39 @@ type RemoteConfig struct {
 	RemoteDir string `json:"remote_dir"` // e.g. "/backups/sessionbridge"
 	Encrypt   bool   `json:"encrypt,omitempty"`
 	KeepLast  int    `json:"keep_last,omitempty"`
+
+	Drive DriveConfig `json:"drive,omitzero"` // used when Protocol is "gdrive"
+}
+
+// IsDrive reports whether backups go to Google Drive instead of a server.
+func (r RemoteConfig) IsDrive() bool { return r.Protocol == ProtocolDrive }
+
+// Configured reports whether a place for backups has been chosen.
+func (r RemoteConfig) Configured() bool {
+	if r.IsDrive() {
+		return r.Drive.AccountID != "" && r.Drive.FolderID != ""
+	}
+	return r.Host != ""
+}
+
+// Encrypts reports whether backups are encrypted before they leave this computer. For Google Drive
+// that is not a choice.
+func (r RemoteConfig) Encrypts() bool { return r.Encrypt || r.IsDrive() }
+
+// Place names where backups go, for messages and history.
+func (r RemoteConfig) Place() string {
+	if r.IsDrive() {
+		return "Google Drive"
+	}
+	return r.Host
+}
+
+// Folder is the backup folder in that place, as the user knows it.
+func (r RemoteConfig) Folder() string {
+	if r.IsDrive() {
+		return r.Drive.FolderName
+	}
+	return r.RemoteDir
 }
 
 // Config is the user-editable configuration stored in config.json.
@@ -215,7 +263,7 @@ func (c *Config) normalize() {
 		c.Remote.Provider = "HOSTTIER"
 	}
 	if c.Remote.Protocol == "" {
-		c.Remote.Protocol = "sftp"
+		c.Remote.Protocol = ProtocolSFTP
 	}
 	if c.Remote.Port <= 0 {
 		c.Remote.Port = 22

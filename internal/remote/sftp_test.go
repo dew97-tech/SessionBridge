@@ -365,7 +365,7 @@ func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
 		}
 		return &archive.Manifest{Sessions: ss}
 	}
-	got := prunable([]retainItem{
+	got := Prunable([]RetainItem{
 		{Name: "new", Time: t0.Add(4 * time.Hour), Manifest: m("linux:a")},
 		{Name: "dup", Time: t0.Add(3 * time.Hour), Manifest: m("linux:a")},              // superseded -> prune
 		{Name: "windows", Time: t0.Add(2 * time.Hour), Manifest: m("win:b", "linux:a")}, // only copy of win:b -> keep
@@ -373,7 +373,7 @@ func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
 		{Name: "win-old", Time: t0, Manifest: m("win:b")},                               // covered by "windows" -> prune
 	}, 1)
 	if strings.Join(got, ",") != "dup,win-old" {
-		t.Fatalf("prunable = %v", got)
+		t.Fatalf("Prunable = %v", got)
 	}
 }
 
