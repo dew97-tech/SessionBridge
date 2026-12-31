@@ -425,6 +425,7 @@ async function bootstrap() {
   state.os = data.os;
   state.config = data.config;
   state.secrets = data.secrets;
+  state.drive = data.drive || {};
   state.appState = data.state;
   state.profiles = data.profiles || [];
   state.running = data.running || {};
@@ -851,19 +852,19 @@ async function openCompare(d) {
     : c.shared ? `The first ${plural(c.shared, 'message is', 'messages are')} the same. After that, the chat went on separately on two computers.`
       : 'These two copies have no messages in common.';
   showModal(d.title || 'Compare copies', `<p>${intro}</p>
-    <div class="cmp">${side('This computer', '', c.local)}${side('Your server', from, c.server)}</div>
-    <p class="muted">The copy you don’t pick isn’t lost: ${appClass(d.profile) === 'app-claude' ? 'this computer’s is kept under History, and the server’s stays in its older backup.' : 'you can bring it back from History or an older backup.'}</p>`, [
+    <div class="cmp">${side('This computer', '', c.local)}${side(placeCap(), from, c.server)}</div>
+    <p class="muted">The copy you don’t pick isn’t lost: ${appClass(d.profile) === 'app-claude' ? 'this computer’s is kept under History, and the other one stays in its older backup.' : 'you can bring it back from History or an older backup.'}</p>`, [
     { label: 'Decide later', cls: 'btn-ghost', onClick: closeModal },
-    { label: 'Use server’s copy', cls: 'btn-secondary', onClick: () => resolveConflict(d, 'server') },
+    { label: usesDrive() ? 'Use Google Drive’s copy' : 'Use server’s copy', cls: 'btn-secondary', onClick: () => resolveConflict(d, 'server') },
     { label: 'Keep this computer’s', cls: 'btn-primary', onClick: () => resolveConflict(d, 'local') },
   ], { compare: true, initialFocus: '.chat-read' });
 }
 
 function resolveConflict(d, choice) {
   const local = choice === 'local';
-  runJobModal(local ? 'Keeping this computer’s copy' : 'Using the server’s copy', '/api/sync/resolve', { key: d.key, choice }, async () => {
+  runJobModal(local ? 'Keeping this computer’s copy' : 'Using the other copy', '/api/sync/resolve', { key: d.key, choice }, async () => {
     closeModal();
-    notify(local ? 'Kept this computer’s copy.' : 'The server’s copy is in place. You can undo this in History.', 'ok');
+    notify(local ? 'Kept this computer’s copy.' : 'The other copy is in place. You can undo this in History.', 'ok');
     await loadBackupSessions();
     loadSyncStatus();
   }, null, travelHTML(local, !local));
@@ -1664,7 +1665,7 @@ function renderDestSummary() {
   if (document.getElementById('backupWholeProfiles').checked) parts.push('whole app profiles');
   if (document.getElementById('backupOptional').checked) parts.push('with caches');
   if (document.getElementById('backupAutoVerify').checked) parts.push('checks after saving');
-  if (document.getElementById('backupUploadVPC').checked) parts.push('uploads to your server');
+  if (document.getElementById('backupUploadVPC').checked) parts.push('uploads to ' + placeName());
   el.innerHTML = `Saves to <code>${esc(dest)}</code>${name ? ` as “${esc(name)}”` : ''}${parts.length ? ' · ' + esc(parts.join(' · ')) : ''}`;
   el.title = dest;
 }
@@ -1746,11 +1747,12 @@ document.getElementById('runBackupBtn').onclick = () => {
 function showBackupResult(sum) {
   loadSyncStatus();
   const vpcBanner = sum.remote_uploaded
-    ? `<div class="ok-banner">${ICO.ok}<div><strong>Backed up &amp; uploaded to your server</strong><br><code>${esc(sum.remote_uploaded)}</code></div></div>`
+    ? `<div class="ok-banner">${ICO.ok}<div><strong>Backed up &amp; uploaded to ${placeName()}</strong><br><code>${esc(sum.remote_uploaded)}</code></div></div>`
     : '';
   showModal('Backup complete', `
     ${DONE_MARK}
     ${vpcBanner}
+    ${(sum.unreadable || []).length ? `<div class="warn-banner">${ICO.warn}<div>${plural(sum.unreadable.length, 'chat', 'chats')} could not be read and ${sum.unreadable.length === 1 ? 'is' : 'are'} not in this backup.</div></div>` : ''}
     <div class="summary-strip">
       <div class="stat-pair"><strong>${sum.sessions_count}</strong><span class="muted">sessions</span></div>
       <div class="stat-pair"><strong>${sum.files_count}</strong><span class="muted">files</span></div>
@@ -1777,7 +1779,7 @@ function toggleSourceTabs() {
   remBtn.classList.toggle('active', !isLoc);
   locBtn.setAttribute('aria-pressed', isLoc ? 'true' : 'false');
   remBtn.setAttribute('aria-pressed', !isLoc ? 'true' : 'false');
-  document.getElementById('archiveSourceLabel').textContent = isLoc ? 'Backups on this computer' : 'Backups on your server';
+  document.getElementById('archiveSourceLabel').textContent = isLoc ? 'Backups on this computer' : 'Backups ' + placeOn();
 }
 
 const RESTORE_STEP_ORDER = ['restoreStepArchive', 'restoreStepSessions', 'restoreStepDest', 'restoreStepPlan'];
@@ -2088,7 +2090,7 @@ function openCleanArchiveModal(arch, isRemote) {
   const remoteCheckHTML = canReplaceRemote ? `
     <label class="check-inline clean-remote-opt">
       <input type="checkbox" id="cleanReplaceRemoteChk" checked>
-      <span>Re-upload cleaned archive to your server (replaces <code>${esc(isRemote ? arch.name : (arch.remote_name || arch.name))}</code>)</span>
+      <span>Re-upload cleaned archive to ${placeName()} (replaces <code>${esc(isRemote ? arch.name : (arch.remote_name || arch.name))}</code>)</span>
     </label>` : '';
 
   const bodyHTML = `
@@ -2126,7 +2128,7 @@ function openCleanArchiveModal(arch, isRemote) {
 
   showModal(`Clean backup · ${pathBaseName(arch.rel || arch.name)}`, bodyHTML, [
     { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
-    { label: canReplaceRemote ? 'Clean and replace on server' : 'Clean backup', id: 'cleanConfirmBtn', cls: 'btn-primary', onClick: submitClean },
+    { label: canReplaceRemote ? 'Clean and replace both' : 'Clean backup', id: 'cleanConfirmBtn', cls: 'btn-primary', onClick: submitClean },
   ], { wide: true });
 
   const listEl = document.getElementById('cleanReviewList');
@@ -2148,7 +2150,7 @@ function openCleanArchiveModal(arch, isRemote) {
     if (saveBytesEl) saveBytesEl.textContent = fmtSize(remBytes);
     if (confirmBtn) {
       const willUpload = !!(replaceChk && replaceChk.checked);
-      confirmBtn.textContent = willUpload ? `Clean and replace on server (${remCount})` : `Clean backup (${remCount})`;
+      confirmBtn.textContent = willUpload ? `Clean and replace both (${remCount})` : `Clean backup (${remCount})`;
       confirmBtn.disabled = remCount === 0 || keepCount === 0;
     }
   };
@@ -2235,7 +2237,7 @@ function showCleanArchiveResult(res) {
     loadRemoteList();
   }
   const remoteBanner = res.remote_uploaded
-    ? `<div class="ok-banner">${ICO.ok}<div><strong>Cleaned &amp; replaced on your server</strong><br><code>${esc(res.remote_uploaded)}</code></div></div>`
+    ? `<div class="ok-banner">${ICO.ok}<div><strong>Cleaned &amp; replaced ${placeOn()}</strong><br><code>${esc(res.remote_uploaded)}</code></div></div>`
     : '';
   showModal('Backup cleaned', `
     ${remoteBanner}
@@ -2254,7 +2256,7 @@ function openDeleteLocalArchiveModal(a) {
   const mf = a.manifest || {};
   const deviceLabel = [mf.host, mf.os].filter(Boolean).join(' / ') || 'Unknown source';
   const vpsNotice = a.on_vps
-    ? `<div class="warn-banner">${ICO.warn}<div><strong>Also stored on your server:</strong> <code>${esc(a.remote_name || a.name)}</code>. Do you also want to delete the remote copy from your server?</div></div>`
+    ? `<div class="warn-banner">${ICO.warn}<div><strong>Also stored ${placeOn()}:</strong> <code>${esc(a.remote_name || a.name)}</code>. Do you also want to delete that copy?</div></div>`
     : '';
 
   const runDelete = async (deleteRemote) => {
@@ -2271,7 +2273,7 @@ function openDeleteLocalArchiveModal(a) {
       });
       closeModal();
       const msg = res.remote_deleted
-        ? `Deleted ${a.name} locally and on your server`
+        ? `Deleted ${a.name} here and ${placeOn()}`
         : `Deleted local archive ${a.name}`;
       notify(msg, 'ok');
       await loadArchives();
@@ -2287,7 +2289,7 @@ function openDeleteLocalArchiveModal(a) {
   if (a.on_vps) {
     buttons.push(
       { label: 'Delete Local Only', cls: 'btn-secondary', onClick: () => runDelete(false) },
-      { label: 'Delete here and on server', cls: 'btn-danger', onClick: () => runDelete(true) }
+      { label: 'Delete both copies', cls: 'btn-danger', onClick: () => runDelete(true) }
     );
   } else {
     buttons.push({ label: 'Delete backup', cls: 'btn-danger', onClick: () => runDelete(false) });
@@ -2336,7 +2338,7 @@ async function loadArchives(explicitRefresh = false) {
                 <span class="archive-date num">${archiveTitleHTML(mf)}</span>
                 <span class="archive-meta-flags">${[
                   a.verified ? '<span class="inline-status-ok">Verified</span>' : '',
-                  a.on_vps ? '<span class="inline-status-accent">On server</span>' : '',
+                  a.on_vps ? `<span class="inline-status-accent">${usesDrive() ? 'In Drive' : 'On server'}</span>` : '',
                   noiseCount > 0 ? `<span class="inline-status-warn">${noiseCount} empty or automated</span>` : '',
                 ].filter(Boolean).join('<span class="muted" aria-hidden="true">·</span>')}</span>
               </div>
@@ -2399,8 +2401,8 @@ async function loadArchives(explicitRefresh = false) {
     if (!state.remoteArchives.length) {
       wrap.innerHTML = renderEmptyState(
         ICO.cloud,
-        'No backups on your server yet',
-        'Turn on “Upload to your server” when backing up, or upload a backup from Back up.'
+        `No backups ${placeOn()} yet`,
+        `Turn on “Upload to ${placeName()}” when backing up, or upload a backup from Back up.`
       );
       return;
     }
@@ -2427,7 +2429,7 @@ async function loadArchives(explicitRefresh = false) {
           </div>
           <div class="archive-col-source">
             <span class="archive-source-host">${mf ? esc(mf.host || '—') : '—'}</span>
-            <span class="archive-source-sub muted">${mf ? esc(mf.os || '') : 'Server backup'}${mf ? archiveToolDotsHTML(mf) : ''}</span>
+            <span class="archive-source-sub muted">${mf ? esc(mf.os || '') : 'Unreadable backup'}${mf ? archiveToolDotsHTML(mf) : ''}</span>
           </div>
           <div class="archive-col-chats num" data-label="Chats">${hasSessions ? mf.sessions.length : '?'}</div>
           <div class="archive-col-size num" data-label="Size">${fmtSize(a.size)}</div>
@@ -2462,7 +2464,7 @@ async function loadArchives(explicitRefresh = false) {
       b.onclick = () => {
         const ra = state.remoteArchives[b.dataset.idx];
         confirmUnencrypted(ra, allowPlain => {
-          runJobModal('Downloading from your server', '/api/remote/download', { name: ra.name, allow_plain: allowPlain }, res => {
+          runJobModal('Downloading from ' + placeName(), '/api/remote/download', { name: ra.name, allow_plain: allowPlain }, res => {
             closeModal();
             openArchiveForRestore({ path: res.local_path, manifest: res.manifest, name: ra.name });
           });
@@ -2472,12 +2474,12 @@ async function loadArchives(explicitRefresh = false) {
     wrap.querySelectorAll('.del-rem-btn').forEach(b => {
       b.onclick = () => {
         const ra = state.remoteArchives[b.dataset.idx];
-        showModal('Delete server backup', `<p>Remove <code>${esc(ra.name)}</code> from your server?</p>`, [
+        showModal('Delete backup', `<p>Remove <code>${esc(ra.name)}</code> from ${placeName()}?${usesDrive() ? ' It goes to the trash in your Google Drive.' : ''}</p>`, [
           { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
           { label: 'Delete backup', cls: 'btn-danger', onClick: async () => {
             await api('/api/remote/delete', { method: 'POST', body: { name: ra.name } });
             closeModal();
-            notify(`Deleted server backup ${ra.name}`, 'ok');
+            notify(`Deleted ${ra.name}`, 'ok');
             loadArchives();
             loadSyncStatus();
           } },
@@ -2495,7 +2497,7 @@ function confirmUnencrypted(ra, proceed) {
     return;
   }
   showModal('Open an unencrypted backup?', `
-    <div class="warn-banner">${ICO.warn}<div>Encryption is turned on, but <code>${esc(ra.name)}</code> is not encrypted. Someone with access to your server could have changed it.</div></div>
+    <div class="warn-banner">${ICO.warn}<div>Encryption is turned on, but <code>${esc(ra.name)}</code> is not encrypted. Someone with access to it could have changed it.</div></div>
     <p>Continue only if you made this backup before turning encryption on.</p>
   `, [
     { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
@@ -3031,7 +3033,7 @@ document.getElementById('applyRestoreBtn').onclick = () => {
   });
 };
 
-// ---- HOSTTIER server VIEW
+// ---- STORAGE VIEW: your server (Google Drive is in drive.js)
 
 function syncRemoteFieldVisibility() {
   const auth = document.getElementById('remAuth').value;
@@ -3137,6 +3139,7 @@ function renderRemoteForm() {
   document.getElementById('remArchPwSaved').classList.toggle('hidden', !(state.secrets && state.secrets.has_archive_passphrase));
   clearRemoteValidation();
   syncRemoteFieldVisibility();
+  renderStorage();
 }
 
 document.getElementById('remAuth').addEventListener('change', () => {
@@ -3155,7 +3158,7 @@ document.getElementById('view-remote').addEventListener('input', e => {
 
 async function saveRemoteConfig() {
   const cfg = Object.assign({}, state.config);
-  cfg.remote = {
+  cfg.remote = Object.assign({}, cfg.remote, {
     enabled: document.getElementById('remEnabled').checked,
     provider: 'HOSTTIER',
     protocol: 'sftp',
@@ -3167,7 +3170,7 @@ async function saveRemoteConfig() {
     remote_dir: document.getElementById('remDir').value.trim() || '/backups/sessionbridge',
     encrypt: document.getElementById('remEncrypt').checked,
     keep_last: parseInt(document.getElementById('remKeepLast').value, 10) || 0,
-  };
+  });
   const body = { config: cfg };
   const pw = document.getElementById('remPassword').value;
   const apw = document.getElementById('remArchPass').value;
@@ -3201,6 +3204,7 @@ document.getElementById('saveRemoteBtn').onclick = async () => {
 };
 
 document.getElementById('testRemoteBtn').onclick = async () => {
+  if (shownStorage() === 'gdrive') { testDrive(); return; }
   if (!validateRemoteForm(true)) return;
   const btn = document.getElementById('testRemoteBtn');
   const badge = document.getElementById('remoteTestBadge');
@@ -3216,7 +3220,7 @@ document.getElementById('testRemoteBtn').onclick = async () => {
     badge.innerHTML = `<span class="inline-status inline-status-err">${esc(err.message)}</span>`;
   } finally {
     btn.disabled = false;
-    setBtnLabel(btn, 'Test Connection');
+    setBtnLabel(btn, 'Test connection');
   }
 };
 
@@ -3225,16 +3229,16 @@ document.getElementById('refreshRemoteListBtn').onclick = loadRemoteList;
 async function loadRemoteList() {
   const el = document.getElementById('remoteArchivesTable');
   const refreshBtn = document.getElementById('refreshRemoteListBtn');
-  if (!state.config || !state.config.remote || !state.config.remote.host) {
+  if (!serverConfigured()) {
     el.innerHTML = renderEmptyState(
       ICO.cloud,
-      'Your server is not set up yet',
-      'Enter its address and sign-in under Connection, then use Test connection.'
+      'No storage is connected yet',
+      'Connect Google Drive, or enter the address of your own server.'
     );
     return;
   }
   if (refreshBtn) refreshBtn.disabled = true;
-  el.innerHTML = '<div class="archive-loading muted">Listing backups on your server…</div>';
+  el.innerHTML = '<div class="archive-loading muted">Listing your backups…</div>';
   try {
     const res = await api('/api/archives?source=remote');
     const list = res.remote || [];
@@ -3242,8 +3246,8 @@ async function loadRemoteList() {
     if (!list.length) {
       el.innerHTML = renderEmptyState(
         ICO.cloud,
-        'No backups on your server yet',
-        'Sync from Home, or turn on “Upload to your server” when backing up.'
+        `No backups ${placeOn()} yet`,
+        `Sync from Home, or turn on “Upload to ${placeName()}” when backing up.`
       );
       return;
     }
@@ -3289,12 +3293,12 @@ async function loadRemoteList() {
     el.querySelectorAll('.rem-del-btn').forEach(b => {
       b.onclick = () => {
         const ra = state.remoteArchives[b.dataset.idx];
-        showModal('Delete server backup', `<p>Remove <code>${esc(ra.name)}</code> from your server?</p>`, [
+        showModal('Delete backup', `<p>Remove <code>${esc(ra.name)}</code> from ${placeName()}?${usesDrive() ? ' It goes to the trash in your Google Drive.' : ''}</p>`, [
           { label: 'Cancel', cls: 'btn-ghost', onClick: closeModal },
           { label: 'Delete backup', cls: 'btn-danger', onClick: async () => {
             await api('/api/remote/delete', { method: 'POST', body: { name: ra.name } });
             closeModal();
-            notify(`Deleted server backup ${ra.name}`, 'ok');
+            notify(`Deleted ${ra.name}`, 'ok');
             loadRemoteList();
             loadSyncStatus();
           } },
@@ -3470,7 +3474,7 @@ function renderSettings() {
     ? renderEmptyState(ICO.sliders, 'No saved presets yet', 'Save a named backup preset below to add one-click buttons to Back up.')
     : presets.map(p => `<div class="check-item">
       <div class="check-item-main">
-        <div><strong>${esc(p.name)}</strong> · ${p.upload ? 'This computer + your server' : 'Local'} · ${p.verify ? 'Verify' : 'No verify'}</div>
+        <div><strong>${esc(p.name)}</strong> · ${p.upload ? 'This computer + ' + placeName() : 'Local'} · ${p.verify ? 'Verify' : 'No verify'}</div>
       </div>
       <div class="check-item-actions">
         <button class="btn btn-sm btn-secondary pr-run" type="button" data-name="${esc(p.name)}">Run</button>
@@ -3557,7 +3561,7 @@ function applySessionVPSTag(el, key) {
   const status = stMap[key];
   if (status === 'synced') {
     el.className = 'inline-status-ok sess-vps-tag';
-    el.textContent = 'On server';
+    el.textContent = usesDrive() ? 'In Drive' : 'On server';
   } else if (status === 'outdated') {
     el.className = 'inline-status-warn sess-vps-tag';
     el.textContent = 'Updated';
@@ -3599,7 +3603,7 @@ function renderNavServerDot() {
 // Fetches server status for Home, the sidebar dot and the "on your server" tags on sessions.
 async function loadSyncStatusBar(showToastOnDone = false) {
   const rem = state.config && state.config.remote;
-  if (!rem || !rem.host || !rem.enabled) {
+  if (!serverConfigured() || !rem.enabled) {
     latestSyncStatus = null;
     navServer = null;
     refreshSessionVPSTags();
@@ -3614,18 +3618,18 @@ async function loadSyncStatusBar(showToastOnDone = false) {
     if (!st.configured) {
       navServer = null;
     } else if (!st.folder_live) {
-      navServer = { kind: 'err', text: 'Server offline' };
+      navServer = { kind: 'err', text: 'Offline' };
     } else if (!st.folder_writable) {
       navServer = { kind: 'warn', text: 'Read-only' };
     } else {
-      navServer = { kind: 'ok', text: 'Server online' };
+      navServer = { kind: 'ok', text: 'Online' };
     }
     refreshSessionVPSTags();
     syncBackupSelectionUI();
-    if (showToastOnDone) notify('Server status updated.', 'ok');
+    if (showToastOnDone) notify('Status updated.', 'ok');
   } catch (err) {
     latestSyncStatus = null;
-    navServer = { kind: 'err', text: 'Server offline' };
+    navServer = { kind: 'err', text: 'Offline' };
     refreshSessionVPSTags();
   }
 }
@@ -3750,6 +3754,7 @@ function plural(n, one, many) {
 
 function serverConfigured() {
   const r = state.config && state.config.remote;
+  if (usesDrive()) return !!(r.drive && r.drive.account_id && r.drive.folder_id);
   return !!(r && r.host);
 }
 
@@ -3774,7 +3779,7 @@ function homeSet(kind, headline, detail, action, actionLabel, { up = 0, down = 0
   lane('laneUp', up, 'to upload', 'Nothing to upload');
   lane('laneIn', down, 'to bring in', 'Nothing to bring in');
   const rem = (state.config && state.config.remote) || {};
-  document.getElementById('homeServerName').textContent = rem.host || 'Not set up yet';
+  document.getElementById('homeServerName').textContent = !serverConfigured() ? 'Not set up yet' : usesDrive() ? rem.drive.folder_name : rem.host;
   document.getElementById('homeServerMeta').textContent = serverMeta;
   const btn = document.getElementById('homeActionBtn');
   setBtnLabel(btn, actionLabel);
@@ -3903,19 +3908,26 @@ function renderHome() {
     : '<p class="muted">No Claude or Antigravity chats found on this computer yet.</p>';
 
   if (!serverConfigured()) {
-    homeSet('unset', 'Connect your server to start syncing',
-      'SessionBridge keeps your Claude and Antigravity chats the same on every computer, through a server you own.',
-      openSetupWizard, 'Set up your server');
+    homeSet('unset', 'Choose where to keep your chats',
+      'SessionBridge keeps your Claude and Antigravity chats the same on every computer, through your Google Drive or a server you own.',
+      openStorageChoice, 'Get started');
     return;
   }
   const st = latestSyncStatus;
   if (!st) {
-    homeSet('checking', 'Checking your server…', '', null, 'Sync now');
+    homeSet('checking', `Checking ${placeName()}…`, '', null, 'Sync now');
     return;
   }
   if (!st.folder_live) {
-    homeSet('offline', 'Can’t reach your server',
-      'Check your internet connection. If it keeps happening, open Your server and use Test connection.',
+    if (usesDrive() && st.problem) {
+      homeSet('offline', st.problem.summary.replace(/\.$/, ''),
+        st.needs_sign_in ? 'Your backups are still there. Use the same Google account.' : st.problem.hint || '',
+        st.needs_sign_in ? connectDrive : () => loadSyncStatus(true), st.needs_sign_in ? 'Sign in again' : 'Try again',
+        { serverMeta: st.needs_sign_in ? 'Signed out' : 'Not available' });
+      return;
+    }
+    homeSet('offline', `Can’t reach ${placeName()}`,
+      'Check your internet connection. If it keeps happening, open Backup storage and use Test connection.',
       () => loadSyncStatus(true), 'Try again', { serverMeta: 'Offline' });
     return;
   }
@@ -3931,7 +3943,7 @@ function renderHome() {
   if (st.clock_ahead) {
     const off = Math.abs(st.clock_ahead);
     const by = off >= 5400 ? `about ${Math.round(off / 3600)} hours` : off >= 3000 ? 'about 1 hour' : `about ${Math.round(off / 60)} minutes`;
-    notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div><strong>This computer’s clock is ${by} ${st.clock_ahead > 0 ? 'ahead of' : 'behind'} your server’s.</strong> Sync uses the time to tell which copy is newer, so set the clock before you sync. Switching between Windows and Linux often causes this: turn on automatic time in both.</div></div>`;
+    notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div><strong>This computer’s clock is ${by} ${st.clock_ahead > 0 ? 'ahead of' : 'behind'} ${usesDrive() ? 'Google’s' : 'your server’s'}.</strong> Sync uses the time to tell which copy is newer, so set the clock before you sync. Switching between Windows and Linux often causes this: turn on automatic time in both.</div></div>`;
   }
   if (waiting.length) {
     const names = [...new Set(waiting.map(d => appPretty(d.profile)))].join(' and ');
@@ -3944,7 +3956,7 @@ function renderHome() {
     notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${plural(unencrypted, 'newer chat is', 'newer chats are')} only in a backup that isn’t encrypted, so sync skips ${unencrypted === 1 ? 'it' : 'them'}. Open that backup from Restore if you made it yourself.</div></div>`;
   }
   if (st.locked_archives) {
-    notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${plural(st.locked_archives, 'server backup', 'server backups')} can’t be read with this computer’s passphrase. Check it under Your server.</div></div>`;
+    notes.innerHTML += `<div class="warn-banner">${ICO.warn}<div>${plural(st.locked_archives, 'backup', 'backups')} can’t be read with this computer’s passphrase. Check it under Backup storage.</div></div>`;
   }
   const serverMeta = st.latest_backup_at ? `Last upload ${fmtAgo(st.latest_backup_at)}` : 'Nothing uploaded yet';
   const moving = up.length + bringIn.length;
@@ -3993,7 +4005,7 @@ async function homeSync() {
     return;
   }
   const rows = [];
-  if (up.length) rows.push(`<li>${ICO.arrowUp}<span>Upload <strong>${plural(up.length, 'chat', 'chats')}</strong> to your server</span></li>`);
+  if (up.length) rows.push(`<li>${ICO.arrowUp}<span>Upload <strong>${plural(up.length, 'chat', 'chats')}</strong> to ${placeName()}</span></li>`);
   if (bringIn.length) rows.push(`<li><span class="flip">${ICO.arrowUp}</span><span>Bring in <strong>${plural(bringIn.length, 'newer chat', 'newer chats')}</strong> from your other computer</span></li>`);
   showModal('Sync your chats?', `
     <ul class="home-plan">${rows.join('')}</ul>
@@ -4011,16 +4023,18 @@ async function homeSync() {
       runJobModal('Syncing your chats', '/api/sync/run', body, async res => {
         await loadBackupSessions();
         await loadSyncStatus();
+        if (res.pathmap) state.config.pathmap = res.pathmap.pairs || [];
         const done = [];
         if (res.pushed) done.push(`uploaded ${plural(res.pushed_sessions, 'chat', 'chats')}`);
         if (res.pulled_sessions) done.push(`brought in ${plural(res.pulled_sessions, 'chat', 'chats')}`);
         const both = (res.conflicts || []).length;
         const pick = both ? `<div class="warn-banner">${ICO.warn}<div>${plural(both, 'chat', 'chats')} changed on both computers. This computer’s longer copy was kept. Use Compare on Home to pick one.</div></div>` : '';
+        const failed = res.failed_sessions ? `<div class="warn-banner">${ICO.warn}<div>${plural(res.failed_sessions, 'chat', 'chats')} could not be synced. The notes say why.</div></div>` : '';
         const notes = (res.warnings || []).filter(w => !w.includes('changed on both computers'));
         const warn = notes.length
           ? `<details class="home-details"><summary>${plural(notes.length, 'note', 'notes')}</summary><p class="muted">${notes.map(esc).join('<br>')}</p></details>`
           : '';
-        showModal('Sync finished', `${both && !done.length ? '' : DONE_MARK}<p>${done.length ? 'SessionBridge ' + esc(done.join(' and ')) + '.' : 'Nothing needed to change.'}</p>${pick}${warn}`,
+        showModal('Sync finished', `${(both || failed) && !done.length ? '' : DONE_MARK}<p>${done.length ? 'SessionBridge ' + esc(done.join(' and ')) + '.' : 'Nothing needed to change.'}</p>${failed}${pick}${warn}`,
           [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
       }, null, travelHTML(push, pull));
     } },
@@ -4086,7 +4100,7 @@ async function loadHomeAuto() {
     title.textContent = on ? `on, every ${st.interval_minutes} minutes` : 'off';
     setBtnLabel(btn, on ? 'Turn off' : 'Turn on');
     btn.onclick = async () => {
-      if (!on && !serverConfigured()) { openSetupWizard(); return; }
+      if (!on && !serverConfigured()) { openStorageChoice(); return; }
       btn.disabled = true;
       try {
         await api('/api/autosync', { method: 'POST', body: { enabled: !on, interval_minutes: st.interval_minutes || 30 } });

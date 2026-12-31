@@ -111,11 +111,20 @@ func URI(u, target string, rw Rewrite) (string, bool) {
 		return u, false
 	}
 	p := pu.Path
+	if p == "" { // "file://" or "file://host": names no file
+		return u, true
+	}
 	if len(p) > 2 && p[0] == '/' && p[2] == ':' {
 		p = strings.ReplaceAll(p[1:], "/", `\`)
 	}
 	mapped, ok := rw(p)
 	if !ok {
+		return u, false
+	}
+	if target == "windows" && strings.HasPrefix(mapped, `\\`) { // network share: \\server\share\x
+		return "file:" + (&url.URL{Path: strings.ReplaceAll(mapped, `\`, "/")}).EscapedPath(), true
+	}
+	if target == "windows" && !winAbs.MatchString(mapped+`\`) {
 		return u, false
 	}
 	if target == "windows" {

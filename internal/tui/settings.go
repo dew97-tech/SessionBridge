@@ -42,14 +42,18 @@ func (m model) keySettings(s string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.phase = phWorking
-		m.text = "testing your server…"
+		m.text = "testing " + m.place() + "…"
 		m.started = time.Now()
 		return m, tea.Batch(tick(), func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), m.svc.StatusTimeout())
 			defer cancel()
 			tr, err := m.svc.RemoteTest(ctx)
 			if err != nil {
 				return doneMsg{err: err}
+			}
+			if m.svc.Config().Remote.IsDrive() {
+				return doneMsg{text: fmt.Sprintf("Connected to Google Drive\n  Folder:      %s\n  Can write:   %v\n  Latency:     %d ms\n\nPress any key.",
+					tr.RemoteDir, tr.Writable, tr.LatencyMs), next: phResult}
 			}
 			body := fmt.Sprintf("Connected to your server\n  Host:        %s:%d\n  Folder:      %s\n  Can write:   %v\n  Fingerprint: %s\n  Latency:     %d ms\n\nPress any key.",
 				tr.Host, tr.Port, tr.RemoteDir, tr.Writable, tr.Fingerprint, tr.LatencyMs)
@@ -96,6 +100,14 @@ func (m model) keyEditDest(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// place names where backups go, inside a sentence.
+func (m model) place() string {
+	if m.svc != nil && m.svc.Config().Remote.IsDrive() {
+		return "Google Drive"
+	}
+	return "your server"
+}
+
 func (m model) viewSettings() string {
 	var b strings.Builder
 	osLabel := "Auto-detected"
@@ -112,10 +124,16 @@ func (m model) viewSettings() string {
 		if sf.HasRemotePassword {
 			pwState = "saved"
 		}
-		fmt.Fprintf(&b, "  %s  %s@%s:%d  dir=%s  pw=%s  encrypt=%v  %s\n\n",
-			stGroup.Render("Your server:"),
-			cfg.Remote.User, cfg.Remote.Host, cfg.Remote.Port, cfg.Remote.RemoteDir, pwState, cfg.Remote.Encrypt,
-			stDim.Render("(press t to test · edit in GUI or config.json)"))
+		if r := cfg.Remote; r.IsDrive() {
+			fmt.Fprintf(&b, "  %s  %s  folder=%s  always encrypted  %s\n\n",
+				stGroup.Render("Google Drive:"), r.Drive.AccountEmail, r.Drive.FolderName,
+				stDim.Render("(press t to test · change in GUI or with `sessionbridge drive`)"))
+		} else {
+			fmt.Fprintf(&b, "  %s  %s@%s:%d  dir=%s  pw=%s  encrypt=%v  %s\n\n",
+				stGroup.Render("Your server:"),
+				r.User, r.Host, r.Port, r.RemoteDir, pwState, r.Encrypt,
+				stDim.Render("(press t to test · edit in GUI or config.json)"))
+		}
 	} else {
 		b.WriteString("\n")
 	}

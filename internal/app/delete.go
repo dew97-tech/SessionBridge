@@ -3,7 +3,6 @@ package app
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -264,18 +263,15 @@ func trashItems(targets []*catalog.Session, rootDirs map[string]string) (items [
 
 // rememberDeleted keeps sync from bringing back what was just deleted here.
 func (s *Service) rememberDeleted(targets []*catalog.Session) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m := maps.Clone(s.state.Deleted)
-	if m == nil {
-		m = map[string]time.Time{}
-	}
 	now := time.Now().UTC()
-	for _, t := range targets {
-		m[t.Key] = now
-	}
-	s.state.Deleted = m
-	_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
+	s.updateState(func(st *config.State) {
+		if st.Deleted == nil {
+			st.Deleted = map[string]time.Time{}
+		}
+		for _, t := range targets {
+			st.Deleted[t.Key] = now
+		}
+	})
 }
 
 func deleteSessionTarget(target *catalog.Session, rootDirs map[string]string) *DeleteSessionResult {

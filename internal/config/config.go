@@ -45,19 +45,67 @@ type Preset struct {
 	OnConflict string   `json:"on_conflict,omitempty"`
 }
 
-// RemoteConfig holds non-secret settings for server (SFTP) sync.
+// Remote protocols: where backups are stored outside this computer.
+const (
+	ProtocolSFTP  = "sftp"
+	ProtocolDrive = "gdrive"
+)
+
+// DriveConfig says which Google account and Drive folder hold the backups. The sign-in itself is a
+// secret and lives in the system keyring.
+type DriveConfig struct {
+	AccountID    string `json:"account_id,omitempty"`
+	AccountEmail string `json:"account_email,omitempty"`
+	FolderID     string `json:"folder_id,omitempty"`
+	FolderName   string `json:"folder_name,omitempty"`
+}
+
+// RemoteConfig holds non-secret settings for the place that keeps backups: a server or Google Drive.
 type RemoteConfig struct {
 	Enabled   bool   `json:"enabled"`
-	Provider  string `json:"provider"`  // default "HOSTTIER"
-	Protocol  string `json:"protocol"`  // "sftp"
+	Provider  string `json:"provider"` // default "HOSTTIER"
+	Protocol  string `json:"protocol"` // "sftp" or "gdrive"
 	Host      string `json:"host"`
-	Port      int    `json:"port"`      // default 22
+	Port      int    `json:"port"` // default 22
 	User      string `json:"user"`
-	Auth      string `json:"auth"`      // "password" or "key"
+	Auth      string `json:"auth"` // "password" or "key"
 	KeyPath   string `json:"key_path,omitempty"`
 	RemoteDir string `json:"remote_dir"` // e.g. "/backups/sessionbridge"
 	Encrypt   bool   `json:"encrypt,omitempty"`
 	KeepLast  int    `json:"keep_last,omitempty"`
+
+	Drive DriveConfig `json:"drive,omitzero"` // used when Protocol is "gdrive"
+}
+
+// IsDrive reports whether backups go to Google Drive instead of a server.
+func (r RemoteConfig) IsDrive() bool { return r.Protocol == ProtocolDrive }
+
+// Configured reports whether a place for backups has been chosen.
+func (r RemoteConfig) Configured() bool {
+	if r.IsDrive() {
+		return r.Drive.AccountID != "" && r.Drive.FolderID != ""
+	}
+	return r.Host != ""
+}
+
+// Encrypts reports whether backups are encrypted before they leave this computer. For Google Drive
+// that is not a choice.
+func (r RemoteConfig) Encrypts() bool { return r.Encrypt || r.IsDrive() }
+
+// Place names where backups go, for messages and history.
+func (r RemoteConfig) Place() string {
+	if r.IsDrive() {
+		return "Google Drive"
+	}
+	return r.Host
+}
+
+// Folder is the backup folder in that place, as the user knows it.
+func (r RemoteConfig) Folder() string {
+	if r.IsDrive() {
+		return r.Drive.FolderName
+	}
+	return r.RemoteDir
 }
 
 // Config is the user-editable configuration stored in config.json.
@@ -70,8 +118,18 @@ type Config struct {
 	OnConflict string            `json:"on_conflict,omitempty"`
 	Overrides  map[string]string `json:"overrides"`
 	PathMap    pathmap.Map       `json:"pathmap"`
-	Presets    map[string]Preset `json:"presets,omitempty"`
-	Remote     RemoteConfig      `json:"remote,omitempty"`
+	// PathMapBase is what the last sync saw. It lives next to PathMap so the two always match.
+	PathMapBase *PathMapBase      `json:"pathmap_base,omitempty"`
+	Presets     map[string]Preset `json:"presets,omitempty"`
+	Remote      RemoteConfig      `json:"remote,omitempty"`
+}
+
+// PathMapBase remembers both sides of the last folder-mapping sync, so the next one can tell an
+// edit or a removal from a pair the other side never had.
+type PathMapBase struct {
+	Server string      `json:"server"` // where Remote was read; another server starts over
+	Local  pathmap.Map `json:"local"`
+	Remote pathmap.Map `json:"remote"`
 }
 
 // ShouldAutoVerify returns whether post-backup verification is enabled (defaults to true).
@@ -105,6 +163,7 @@ type Secrets struct {
 	RemotePassword      string `json:"remote_password,omitempty"`
 	RemoteKeyPassphrase string `json:"remote_key_passphrase,omitempty"`
 	ArchivePassphrase   string `json:"archive_passphrase,omitempty"`
+	DriveRefreshToken   string `json:"drive_refresh_token,omitempty"` // only where there is no system keyring
 }
 
 // State tracks recent destinations/targets and verified archive timestamps in state.json.
@@ -116,6 +175,8 @@ type State struct {
 	SyncConflicts map[string]SyncConflict `json:"sync_conflicts,omitempty"`
 	// Deleted says when chats were deleted on this computer, so sync does not bring the same copy back.
 	Deleted map[string]time.Time `json:"deleted,omitempty"`
+	// DriveReported is the Google Drive problem automatic sync has already told the user about.
+	DriveReported string `json:"drive_reported,omitempty"`
 }
 
 // SyncConflict remembers which server copy a sync refused to put over a longer local chat.
@@ -177,7 +238,9 @@ func StatePath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPat
 func HistoryPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "history.jsonl") }
 
 // KnownHostsPath returns known_hosts next to cfgPath.
-func KnownHostsPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "known_hosts") }
+func KnownHostsPath(cfgPath string) string {
+	return filepath.Join(filepath.Dir(cfgPath), "known_hosts")
+}
 
 // DefaultConfig returns a Config initialized with sensible defaults.
 func DefaultConfig() Config {
@@ -215,7 +278,7 @@ func (c *Config) normalize() {
 		c.Remote.Provider = "HOSTTIER"
 	}
 	if c.Remote.Protocol == "" {
-		c.Remote.Protocol = "sftp"
+		c.Remote.Protocol = ProtocolSFTP
 	}
 	if c.Remote.Port <= 0 {
 		c.Remote.Port = 22
@@ -324,6 +387,49 @@ func SaveState(path string, s State) error {
 		return err
 	}
 	return writeAtomic(path, append(b, '\n'), 0o600)
+}
+
+// UpdateState applies change to state.json as it is now, not as this process last read it, so the
+// desktop app, the terminal and auto-sync do not erase each other's records. cur is used only when
+// the file cannot be read.
+func UpdateState(path string, cur State, change func(*State)) (State, error) {
+	if path == "" {
+		change(&cur)
+		return cur, nil
+	}
+	defer lockState(path)()
+	st, err := LoadState(path)
+	if err != nil {
+		st = cur
+	}
+	change(&st)
+	return st, SaveState(path, st)
+}
+
+// ReloadState reads state.json without crossing another process's update.
+func ReloadState(path string) (State, error) {
+	defer lockState(path)()
+	return LoadState(path)
+}
+
+// lockState waits briefly for other SessionBridge processes and returns the unlock. The operating
+// system holds the lock, so it ends with the process. An update takes milliseconds, so rather than
+// fail the caller it goes on without the lock when that does not work out.
+func lockState(path string) func() {
+	if path == "" {
+		return func() {}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return func() {}
+	}
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(path), "state.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	for end := time.Now().Add(3 * time.Second); !tryLockFile(f) && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	return func() { _ = f.Close() } // closing releases it; the file stays
 }
 
 // AddRecent pushes p to the front of a capped list (max 10) without duplicates.

@@ -2,7 +2,7 @@
 
 Back up, restore and sync the local chat history of **Claude Desktop**, **Claude Code** and **Antigravity** (App, IDE, CLI) between computers, including **Windows 11 ⇄ Linux** dual-boot setups.
 
-These apps keep conversations in local folders. Reinstall the OS, switch to the other OS, or move to a new machine and the history is gone. SessionBridge copies it to an archive or your own server and puts each conversation back into the project folder you choose.
+These apps keep conversations in local folders. Reinstall the OS, switch to the other OS, or move to a new machine and the history is gone. SessionBridge copies it to an archive, your Google Drive or your own server, and puts each conversation back into the project folder you choose.
 
 **Guarantees**
 
@@ -12,9 +12,10 @@ These apps keep conversations in local folders. Reinstall the OS, switch to the 
 
 ## Features
 
-- **Desktop app** whose Home screen shows which chats need to move between this computer and your server, with one *Sync now* button. Backup, restore, history/undo and settings each have their own page. Eight themes, including one that matches your system.
+- **Desktop app** whose Home screen shows which chats need to move between this computer and your backup storage, with one *Sync now* button. Backup, restore, history/undo and settings each have their own page. Eight themes, including one that matches your system.
 - **Terminal UI** (Bubble Tea) and a full **CLI** for scripting.
-- **Sync through your own server** over SFTP, with encryption recommended at setup (Argon2id + ChaCha20-Poly1305).
+- **Google Drive**, no server needed: sign in, pick a folder, done. Backups are encrypted before they leave your computer, and the app sees only its own files in your Drive.
+- **Or sync through your own server** over SFTP, with encryption recommended at setup (Argon2id + ChaCha20-Poly1305).
 - **Search inside chats**, choose which chats to sync, and undo a delete from History.
 - **Read and compare**: open a Claude Code chat before restoring or deleting it, and see where two copies differ when a chat changed on both computers.
 - **Cross-OS restore**: project paths inside conversations are rewritten to the matching folder on the other OS.
@@ -37,7 +38,7 @@ Ordinary claude.ai chats live on Anthropic's servers and are not touched.
 - Desktop UI: embedded HTTP server + vanilla HTML/CSS/JS in a Chromium app window
 - Terminal UI: Bubble Tea / Lip Gloss
 - Archives: `tar.zst` with a SHA-256 manifest
-- Sync: SFTP (`pkg/sftp`, `x/crypto/ssh`)
+- Sync: Google Drive (REST, `x/oauth2`, system keyring) or SFTP (`pkg/sftp`, `x/crypto/ssh`)
 
 ## Install
 
@@ -58,17 +59,18 @@ sessionbridge            # desktop app (default)
 sessionbridge --tui      # terminal UI
 ```
 
-First launch walks you through connecting your server (address, username, password) and choosing a backup passphrase. Use the same passphrase on every computer. After that, **Sync now** uploads your changed chats and brings in newer ones from your other computers.
+First launch asks where to keep your chats: Google Drive (sign in and pick a folder) or your own server (address, username, password). It then sets a backup passphrase. Use the same passphrase on every computer. After that, **Sync now** uploads your changed chats and brings in newer ones from your other computers.
 
 ### CLI
 
 | Command | Purpose |
 |---|---|
-| `sync [--yes] [--confirm] [--push-only\|--pull-only]` | Sync with your server (dry run without `--yes`) |
+| `drive connect \| status \| folders \| mkdir NAME \| use FOLDER \| passphrase [--generate] \| disconnect [--everywhere]` | Keep backups in your Google Drive |
+| `sync [--yes] [--confirm] [--push-only\|--pull-only]` | Sync with your backup storage (dry run without `--yes`) |
 | `resolve KEY local\|server` | Pick a copy of a chat that changed on two computers |
 | `backup [--profile a,b \| --session k1,k2] [--upload]` | Create an archive |
-| `restore ARCHIVE [--session k1,k2 --to FOLDER] [--yes]` | Restore (plan only without `--yes`). `remote:NAME` restores from your server. |
-| `remote test \| ls \| push ARCHIVE \| pull NAME` | Work with your server directly |
+| `restore ARCHIVE [--session k1,k2 --to FOLDER] [--yes]` | Restore (plan only without `--yes`). `remote:NAME` restores from Google Drive or your server. |
+| `remote test \| ls \| push ARCHIVE \| pull NAME` | Work with your backup storage directly |
 | `rollback [JOURNAL] [--yes]` | Undo a restore |
 | `sessions` · `list` · `verify ARCHIVE` · `history` | Inspect sessions, archives and past runs |
 | `autosync status \| install [--every 30m] \| uninstall` | Manage automatic sync |
@@ -82,7 +84,8 @@ Run `sessionbridge --help` for every flag.
 | File | Contents |
 |---|---|
 | `~/.config/sessionbridge/config.json` (Windows: `%APPDATA%\sessionbridge\`) | Settings below |
-| `secrets.json` (same folder, mode `0600`) | Server password, key passphrase, archive passphrase. Never archived or sent to the UI. |
+| `secrets.json` (same folder, mode `0600`) | Server password, key passphrase, archive passphrase. Never archived or sent to the UI. The Google sign-in is in the system keyring, and here only where there is none. |
+| `google-client.json` (same folder, optional) | Your own Google client, for builds without one: see [Google Cloud setup](docs/google-cloud-setup.md). Use the same on every computer. |
 
 ```json
 {
@@ -99,7 +102,8 @@ Run `sessionbridge --help` for every flag.
 | `dest` | Local archive folder |
 | `on_conflict` | `smart` (default), `keep-newer`, `keep-richer`, `skip-existing`, `prefer-archive` |
 | `overrides` | Custom app folder, as `"<profile>.<root>"` |
-| `pathmap` | Matching folders between Windows and Linux, used for cross-OS restore |
+| `pathmap` | Matching folders between Windows and Linux, used for cross-OS restore. Sync shares them, including edits and removals. |
+| `remote.protocol` | `sftp` (default) or `gdrive`. The app and `sessionbridge drive use` set it. |
 | `remote.encrypt` | Encrypt uploads with the passphrase in `secrets.json`. While on, unencrypted server backups are skipped by sync and need `--allow-plain` or a confirmation to open. |
 | `remote.keep_last` | Server retention. An older archive is only removed when every chat in it has a newer copy elsewhere. |
 
@@ -111,7 +115,8 @@ Run `sessionbridge --help` for every flag.
 - Each restore writes an undo journal (`sessionbridge rollback`).
 - Sync skips apps that are open and uploads only changed chats.
 - Restoring selected chats writes chat files only; an archive that lists anything else is refused.
-- Archives are readable only by your user account. With encryption on, chat titles and paths are unreadable on the server too.
+- Archives are readable only by your user account. With encryption on, chat titles and paths are unreadable on the server too. In Google Drive encryption is always on.
+- Google Drive: the app asks only for access to files it makes itself. The passphrase never leaves your computers, and nobody can recover it. Deleted backups go to the Drive trash.
 - A server whose SSH key changes is refused until you remove its line from `known_hosts`.
 
 ## Updating
@@ -137,13 +142,14 @@ GOOS=windows go build -trimpath -ldflags "-s -w" -o dist/sessionbridge.exe ./cmd
 | `internal/app` | Shared service: sync, backup, restore, history, automatic sync |
 | `internal/gui`, `internal/tui` | Desktop UI (embedded web assets) and terminal UI |
 | `internal/backup`, `internal/restore` | Backup engine; restore with preflight, conflict rules and rollback |
-| `internal/remote` | SFTP transport, retention, archive encryption |
+| `internal/remote` | Storage interface, SFTP transport, retention, archive encryption |
+| `internal/gdrive`, `internal/googleauth` | Google Drive storage and sign-in |
 | `internal/update` | Self-update from git or GitHub releases |
 | `internal/catalog`, `internal/profile` | Session discovery and per-app folder rules |
 | `internal/archive`, `internal/sqlitesnap`, `internal/redact`, `internal/pathmap` | Archive format, SQLite snapshots, secret redaction, path rewriting |
 
-More: [Cross-OS migration runbook](docs/cross-os-migration-runbook.md) · contributor notes in [`CLAUDE.md`](CLAUDE.md).
+More: [Cross-OS migration runbook](docs/cross-os-migration-runbook.md) · [Google Drive design](docs/google-drive-design.md) · contributor notes in [`CLAUDE.md`](CLAUDE.md).
 
 ## Status
 
-Tested on Windows 11 and Omarchy (Arch Linux). Not yet verified: the Windows confirmation popup and self-update, and opening Antigravity conversations copied across OSes.
+Tested on Windows 11 and Omarchy (Arch Linux). Not yet verified: Google Drive against Google itself (so far only against a stand-in), the Windows confirmation popup and self-update, and opening Antigravity conversations copied across OSes.

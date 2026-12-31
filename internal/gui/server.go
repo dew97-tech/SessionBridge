@@ -26,6 +26,7 @@ import (
 
 	"sessionbridge/internal/app"
 	"sessionbridge/internal/archive"
+	"sessionbridge/internal/browser"
 	"sessionbridge/internal/config"
 	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/progress"
@@ -76,7 +77,8 @@ type server struct {
 	switchTUI bool
 	shutdown  func()
 
-	relaunchExe string // set after an update installs a new binary
+	openPage    func(string) error // shows a web page in the user's own browser
+	relaunchExe string             // set after an update installs a new binary
 }
 
 // Run starts the loopback HTTP server, launches a chromeless desktop window, and blocks until
@@ -180,11 +182,12 @@ func RunWithOptions(svc *app.Service, opts Options) (Result, error) {
 
 func newServer(svc *app.Service, host string) *server {
 	return &server{
-		svc:    svc,
-		token:  newToken(),
-		launch: newToken(),
-		host:   host,
-		jobs:   map[string]*jobState{},
+		openPage: browser.Open,
+		svc:      svc,
+		token:    newToken(),
+		launch:   newToken(),
+		host:     host,
+		jobs:     map[string]*jobState{},
 	}
 }
 
@@ -258,6 +261,12 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("/api/remote/upload", s.auth(s.post(s.handleRemoteUpload)))
 	mux.HandleFunc("/api/remote/download", s.auth(s.post(s.handleRemoteDownload)))
 	mux.HandleFunc("/api/remote/delete", s.auth(s.post(s.handleRemoteDelete)))
+	mux.HandleFunc("/api/drive/status", s.auth(s.handleDriveStatus))
+	mux.HandleFunc("/api/drive/connect", s.auth(s.post(s.handleDriveConnect)))
+	mux.HandleFunc("/api/drive/folders", s.auth(s.handleDriveFolders))
+	mux.HandleFunc("/api/drive/use", s.auth(s.post(s.handleDriveUse)))
+	mux.HandleFunc("/api/drive/disconnect", s.auth(s.post(s.handleDriveDisconnect)))
+	mux.HandleFunc("/api/passphrase/new", s.auth(s.post(s.handleNewPassphrase)))
 	mux.HandleFunc("/api/history", s.auth(s.handleHistory))
 	mux.HandleFunc("/api/history/clear", s.auth(s.post(s.handleHistoryClear)))
 	mux.HandleFunc("/api/rollback", s.auth(s.post(s.handleRollback)))
@@ -344,9 +353,16 @@ func (s *server) startJob(kind string, fn func(prog progress.Func) (any, error))
 	broadcast := func(snap jobSnapshot) {
 		s.mu.Lock()
 		for ch := range js.subs {
+			// A slow reader skips old progress, never the latest message: the last one says "done".
+			// Only this function sends, under s.mu, so there is room after taking one out.
 			select {
 			case ch <- snap:
 			default:
+				select {
+				case <-ch:
+				default:
+				}
+				ch <- snap
 			}
 		}
 		s.mu.Unlock()
@@ -463,6 +479,7 @@ func (s *server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"can_rebuild":   update.CanRebuild(),
 		"config":        s.svc.Config(),
 		"secrets":       s.svc.SecretFlags(),
+		"drive":         s.svc.DriveStatus(),
 		"state":         s.svc.State(),
 		"profiles":      profs,
 		"running":       running,
@@ -568,7 +585,7 @@ func (s *server) handleArchives(w http.ResponseWriter, r *http.Request) {
 	src := r.URL.Query().Get("source")
 	dest := r.URL.Query().Get("dest")
 	if src == "remote" {
-		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), s.svc.StatusTimeout())
 		defer cancel()
 		rem, err := s.svc.RemoteList(ctx)
 		if err != nil {
@@ -597,7 +614,7 @@ func (s *server) handleCleanArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.startJob("clean-archive", func(prog progress.Func) (any, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), s.svc.TransferTimeout())
 		defer cancel()
 		return s.svc.CleanArchive(ctx, req, prog)
 	})
@@ -610,7 +627,7 @@ func (s *server) handleDeleteLocalArchive(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), s.svc.StatusTimeout())
 	defer cancel()
 	res, err := s.svc.DeleteLocalArchive(ctx, req)
 	if err != nil {
@@ -645,7 +662,7 @@ func (s *server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.startJob("backup", func(prog progress.Func) (any, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), s.svc.TransferTimeout())
 		defer cancel()
 		return s.svc.RunBackup(ctx, req, prog)
 	})
@@ -709,7 +726,7 @@ func (s *server) handleRestoreApply(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleRemoteTest(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), s.svc.StatusTimeout())
 	defer cancel()
 	res, err := s.svc.RemoteTest(ctx)
 	if err != nil {
@@ -727,7 +744,7 @@ func (s *server) handleRemoteRenameDir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), s.svc.StatusTimeout())
 	defer cancel()
 	renamed, err := s.svc.RenameRemoteFolder(ctx, req.NewDir)
 	if err != nil {
@@ -749,7 +766,7 @@ func (s *server) handleRemoteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.startJob("upload", func(prog progress.Func) (any, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), s.svc.TransferTimeout())
 		defer cancel()
 		p, err := s.svc.RemoteUpload(ctx, req.Path, prog)
 		if err != nil {
@@ -770,7 +787,7 @@ func (s *server) handleRemoteDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.startJob("download", func(prog progress.Func) (any, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), s.svc.TransferTimeout())
 		defer cancel()
 		localPath, err := s.svc.RemoteDownload(ctx, req.Name, req.AllowPlain, prog)
 		if err != nil {
@@ -790,7 +807,7 @@ func (s *server) handleRemoteDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), s.svc.StatusTimeout())
 	defer cancel()
 	if err := s.svc.RemoteDelete(ctx, req.Name); err != nil {
 		writeErr(w, http.StatusBadGateway, err)
@@ -926,7 +943,7 @@ func (s *server) handlePathMap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleSyncPathMap(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), s.svc.StatusTimeout())
 	defer cancel()
 	res, err := s.svc.SyncPathMap(ctx)
 	if err != nil {
@@ -937,7 +954,7 @@ func (s *server) handleSyncPathMap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), s.svc.StatusTimeout())
 	defer cancel()
 	st, err := s.svc.SyncStatus(ctx)
 	if err != nil && st == nil {
@@ -954,7 +971,7 @@ func (s *server) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.startJob("sync", func(prog progress.Func) (any, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), s.svc.TransferTimeout())
 		defer cancel()
 		return s.svc.RunSync(ctx, req, prog)
 	})
@@ -982,7 +999,7 @@ func (s *server) handleSyncResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.startJob("resolve", func(prog progress.Func) (any, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), s.svc.TransferTimeout())
 		defer cancel()
 		return map[string]string{"choice": req.Choice}, s.svc.ResolveConflict(ctx, req.Key, req.Choice, prog)
 	})
@@ -1077,7 +1094,7 @@ func (s *server) handleRunPreset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.startJob("preset:"+req.Name, func(prog progress.Func) (any, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), s.svc.TransferTimeout())
 		defer cancel()
 		return s.svc.RunPreset(ctx, req.Name, prog)
 	})

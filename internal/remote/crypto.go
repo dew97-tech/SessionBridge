@@ -2,6 +2,7 @@
 package remote
 
 import (
+	"bytes"
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/binary"
@@ -192,6 +193,30 @@ func decryptStream(in io.Reader, out io.Writer, passphrase string) error {
 		}
 	}
 }
+
+// EncryptBytes is EncryptFile for small data held in memory.
+func EncryptBytes(plain []byte, passphrase string) ([]byte, error) {
+	if passphrase == "" {
+		return nil, errors.New("passphrase is required for encrypted upload")
+	}
+	var out bytes.Buffer
+	if err := encryptStream(bytes.NewReader(plain), &out, passphrase); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// DecryptBytes opens data written by EncryptBytes or EncryptFile.
+func DecryptBytes(data []byte, passphrase string) ([]byte, error) {
+	var out bytes.Buffer
+	if err := decryptStream(bytes.NewReader(data), &out, passphrase); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// IsEncrypted reports whether data starts like something EncryptBytes or EncryptFile wrote.
+func IsEncrypted(data []byte) bool { return bytes.HasPrefix(data, []byte(encMagic)) }
 
 func writeChunk(out io.Writer, aead cipher.AEAD, baseNonce []byte, counter uint64, pt []byte, final bool) error {
 	flag := byte(0)

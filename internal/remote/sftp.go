@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -141,18 +140,51 @@ func (c *Client) dial(ctx context.Context) (*ssh.Client, *sftp.Client, string, e
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("connect to %s: %w", addr, err)
 	}
+	// ssh.ClientConfig.Timeout covers only the TCP connect, so bound the rest of the setup here.
+	conn = &stallConn{Conn: conn}
+	setup, cancel := context.WithTimeout(ctx, setupTimeout)
+	defer cancel()
+	stop := context.AfterFunc(setup, func() { _ = conn.Close() })
+	defer stop()
 	cConn, chans, reqs, err := ssh.NewClientConn(conn, addr, sshCfg)
 	if err != nil {
 		_ = conn.Close()
+		if setup.Err() != nil {
+			err = fmt.Errorf("the server did not answer in time: %w", setup.Err())
+		}
 		return nil, nil, "", fmt.Errorf("SSH handshake with %s failed: %w", addr, err)
 	}
 	sc := ssh.NewClient(cConn, chans, reqs)
 	fc, err := sftp.NewClient(sc)
 	if err != nil {
 		_ = sc.Close()
+		if setup.Err() != nil {
+			err = fmt.Errorf("the server did not answer in time: %w", setup.Err())
+		}
 		return nil, nil, "", fmt.Errorf("SFTP subsystem on %s failed: %w", addr, err)
 	}
 	return sc, fc, hostFP, nil
+}
+
+// setupTimeout bounds the SSH handshake, login and SFTP start; stallTimeout is how long an open
+// connection may stay silent. Both are vars so tests can shorten them.
+var (
+	setupTimeout = 20 * time.Second
+	stallTimeout = 2 * time.Minute
+)
+
+// stallConn gives up on a connection that has gone silent. Every operation waits for the server's
+// answers, so a long transfer keeps extending the limit and only a dead one reaches it.
+type stallConn struct{ net.Conn }
+
+func (c *stallConn) Read(b []byte) (int, error) {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(stallTimeout))
+	return c.Conn.Read(b)
+}
+
+func (c *stallConn) Write(b []byte) (int, error) {
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(stallTimeout))
+	return c.Conn.Write(b)
 }
 
 // TestConnection verifies SSH authentication, host key trust, remote directory creation, and writeability.
@@ -224,7 +256,7 @@ func (c *Client) List(ctx context.Context, cacheDir string) ([]RemoteArchive, er
 			continue
 		}
 		name := e.Name()
-		if err := validateRemoteName(name); err != nil {
+		if err := ValidateName(name); err != nil {
 			continue
 		}
 		isEnc := strings.HasSuffix(name, archive.Ext+EncryptedExt)
@@ -276,12 +308,10 @@ func (c *Client) fetchCachedSidecar(fc *sftp.Client, remotePath, cacheDir, name 
 	if err != nil {
 		return nil, false
 	}
-	if bytes.HasPrefix(b, []byte(encMagic)) {
-		var plain bytes.Buffer
-		if err := decryptStream(bytes.NewReader(b), &plain, c.secrets.ArchivePassphrase); err != nil {
+	if IsEncrypted(b) {
+		if b, err = DecryptBytes(b, c.secrets.ArchivePassphrase); err != nil {
 			return nil, true
 		}
-		b = plain.Bytes()
 	}
 	m = nil
 	if json.Unmarshal(b, &m) != nil {
@@ -452,7 +482,7 @@ func uploadOne(fc *sftp.Client, localPath, remotePath, label string, prog progre
 // Download fetches remoteName into cacheDir, decrypts if needed, verifies SHA-256 checksums,
 // and returns the verified local .tar.zst path.
 func (c *Client) Download(ctx context.Context, remoteName, cacheDir string, prog progress.Func) (string, error) {
-	if err := validateRemoteName(remoteName); err != nil {
+	if err := ValidateName(remoteName); err != nil {
 		return "", err
 	}
 	if cacheDir == "" {
@@ -516,26 +546,32 @@ func (c *Client) Download(ctx context.Context, remoteName, cacheDir string, prog
 		return "", err
 	}
 
-	plainName := strings.TrimSuffix(remoteName, EncryptedExt)
+	return FinishDownload(dlPartial, cacheDir, remoteName, c.secrets.ArchivePassphrase, prog)
+}
+
+// FinishDownload turns a downloaded file into a usable local archive: it decrypts it if name says so,
+// checks every checksum, and moves it into cacheDir with its manifest. partial is always consumed.
+func FinishDownload(partial, cacheDir, name, passphrase string, prog progress.Func) (string, error) {
+	plainName := strings.TrimSuffix(name, EncryptedExt)
 	finalLocal := filepath.Join(cacheDir, plainName)
-	if strings.HasSuffix(remoteName, EncryptedExt) {
+	if strings.HasSuffix(name, EncryptedExt) {
 		progress.Emit(prog, progress.Event{Stage: "Decrypting", Label: plainName})
 		decTmp := finalLocal + ".dec.partial"
-		if err := DecryptFile(dlPartial, decTmp, c.secrets.ArchivePassphrase); err != nil {
-			_ = os.Remove(dlPartial)
+		err := DecryptFile(partial, decTmp, passphrase)
+		_ = os.Remove(partial)
+		if err != nil {
 			_ = os.Remove(decTmp)
 			return "", err
 		}
-		_ = os.Remove(dlPartial)
-		dlPartial = decTmp
+		partial = decTmp
 	}
 
-	if _, err := archive.VerifyWithProgress(dlPartial, prog); err != nil {
-		_ = os.Remove(dlPartial)
+	if _, err := archive.VerifyWithProgress(partial, prog); err != nil {
+		_ = os.Remove(partial)
 		return "", fmt.Errorf("downloaded archive failed verification: %w", err)
 	}
-	if err := os.Rename(dlPartial, finalLocal); err != nil {
-		_ = os.Remove(dlPartial)
+	if err := os.Rename(partial, finalLocal); err != nil {
+		_ = os.Remove(partial)
 		return "", err
 	}
 	if m, err := archive.ReadManifest(finalLocal); err == nil {
@@ -548,7 +584,7 @@ func (c *Client) Download(ctx context.Context, remoteName, cacheDir string, prog
 
 // Delete removes remoteName and its sidecar from RemoteDir.
 func (c *Client) Delete(ctx context.Context, remoteName string) error {
-	if err := validateRemoteName(remoteName); err != nil {
+	if err := ValidateName(remoteName); err != nil {
 		return err
 	}
 	sc, fc, _, err := c.dial(ctx)
@@ -580,32 +616,33 @@ func (c *Client) enforceRetention(fc *sftp.Client) {
 			sidecars[e.Name()] = e
 		}
 	}
-	var archs []retainItem
+	var archs []RetainItem
 	for _, e := range entries {
 		if e.IsDir() || !(strings.HasSuffix(e.Name(), archive.Ext) || strings.HasSuffix(e.Name(), archive.Ext+EncryptedExt)) {
 			continue
 		}
-		it := retainItem{Name: e.Name(), Time: e.ModTime()}
+		it := RetainItem{Name: e.Name(), Time: e.ModTime()}
 		sc := archive.SidecarPath(strings.TrimSuffix(e.Name(), EncryptedExt))
 		if info, ok := sidecars[sc]; ok {
 			it.Manifest, _ = c.fetchCachedSidecar(fc, path.Join(remoteDir, sc), "", sc, info)
 		}
 		archs = append(archs, it)
 	}
-	for _, name := range prunable(archs, keep) {
+	for _, name := range Prunable(archs, keep) {
 		_ = fc.Remove(path.Join(remoteDir, name))
 		_ = fc.Remove(path.Join(remoteDir, archive.SidecarPath(strings.TrimSuffix(name, EncryptedExt))))
 	}
 }
 
-type retainItem struct {
+// RetainItem is one stored archive, as retention sees it.
+type RetainItem struct {
 	Name     string
 	Time     time.Time
 	Manifest *archive.Manifest // nil: contents unknown, never pruned
 }
 
-// prunable returns archives beyond the newest keep whose every session is covered by a surviving archive.
-func prunable(archs []retainItem, keep int) []string {
+// Prunable returns archives beyond the newest keep whose every session is covered by a surviving archive.
+func Prunable(archs []RetainItem, keep int) []string {
 	if keep <= 0 || len(archs) <= keep {
 		return nil
 	}
@@ -613,7 +650,7 @@ func prunable(archs []retainItem, keep int) []string {
 	best := map[string]time.Time{} // newest Updated per session key among survivors
 	survive := func(m *archive.Manifest) {
 		for _, se := range m.Sessions {
-			if se.Updated.After(best[se.Key]) {
+			if se.HasChat() && se.Updated.After(best[se.Key]) {
 				best[se.Key] = se.Updated
 			}
 		}
@@ -625,7 +662,7 @@ func prunable(archs []retainItem, keep int) []string {
 		}
 		covered := i >= keep
 		for _, se := range a.Manifest.Sessions {
-			if b, ok := best[se.Key]; covered && (!ok || b.Before(se.Updated)) {
+			if b, ok := best[se.Key]; covered && len(se.Files) > 0 && (!ok || b.Before(se.Updated)) {
 				covered = false
 			}
 		}
@@ -708,11 +745,12 @@ func verifyOrRecordHostKey(knownHostsPath, host string, key ssh.PublicKey) error
 	return err
 }
 
-// ReadPathMap fetches the shared Windows<->Linux PathMap from RemoteDir, returning nil, nil if absent.
-func (c *Client) ReadPathMap(ctx context.Context) (pathmap.Map, error) {
+// ReadPathMap fetches the shared Windows<->Linux PathMap from RemoteDir, returning a nil map if absent.
+// stale reports a plain copy left by an older version while encryption is on: the caller writes it back.
+func (c *Client) ReadPathMap(ctx context.Context) (m pathmap.Map, stale bool, err error) {
 	sc, fc, _, err := c.dial(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer sc.Close()
 	defer fc.Close()
@@ -721,27 +759,34 @@ func (c *Client) ReadPathMap(ctx context.Context) (pathmap.Map, error) {
 	rf, err := fc.Open(remotePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, false, nil
 		}
-		return nil, fmt.Errorf("open remote %s: %w", SharedPathMapName, err)
+		return nil, false, fmt.Errorf("open remote %s: %w", SharedPathMapName, err)
 	}
 	defer rf.Close()
 
 	b, err := io.ReadAll(io.LimitReader(rf, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read remote %s: %w", SharedPathMapName, err)
+		return nil, false, fmt.Errorf("read remote %s: %w", SharedPathMapName, err)
 	}
 	if strings.TrimSpace(string(b)) == "" {
-		return nil, nil
+		return nil, false, nil
 	}
-	var m pathmap.Map
+	stale = c.cfg.Encrypt
+	if IsEncrypted(b) {
+		if b, err = DecryptBytes(b, c.secrets.ArchivePassphrase); err != nil {
+			return nil, false, fmt.Errorf("read remote %s: %w", SharedPathMapName, err)
+		}
+		stale = false
+	}
 	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("parse remote %s: %w", SharedPathMapName, err)
+		return nil, false, fmt.Errorf("parse remote %s: %w", SharedPathMapName, err)
 	}
-	return m, nil
+	return m, stale, nil
 }
 
-// WritePathMap writes the shared Windows<->Linux PathMap atomically to RemoteDir.
+// WritePathMap writes the shared Windows<->Linux PathMap atomically to RemoteDir, encrypted when
+// uploads are: folder names say as much about a person as chat titles do.
 func (c *Client) WritePathMap(ctx context.Context, m pathmap.Map) error {
 	if m == nil {
 		m = pathmap.Map{}
@@ -751,6 +796,11 @@ func (c *Client) WritePathMap(ctx context.Context, m pathmap.Map) error {
 		return err
 	}
 	data = append(data, '\n')
+	if c.cfg.Encrypt {
+		if data, err = EncryptBytes(data, c.secrets.ArchivePassphrase); err != nil {
+			return err
+		}
+	}
 
 	sc, fc, _, err := c.dial(ctx)
 	if err != nil {
@@ -785,7 +835,8 @@ func (c *Client) WritePathMap(ctx context.Context, m pathmap.Map) error {
 	return nil
 }
 
-func validateRemoteName(name string) error {
+// ValidateName refuses names that could leave the folder they are used in.
+func ValidateName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") || path.Base(name) != name || filepath.Base(name) != name {
 		return fmt.Errorf("invalid remote file name %q", name)
 	}

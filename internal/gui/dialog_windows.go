@@ -23,6 +23,16 @@ func Confirm(title, body string) (bool, error) {
 	return strings.TrimSpace(string(out)) == "6", nil // 6 = Yes, 7 = No, -1 = timed out
 }
 
+// Notify shows a message box that closes by itself after a minute.
+func Notify(title, body string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	ps := `(New-Object -ComObject WScript.Shell).Popup($env:SB_BODY, 60, $env:SB_TITLE, 0 + 48 + 4096)`
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", ps)
+	cmd.Env = append(cmd.Environ(), "SB_TITLE="+title, "SB_BODY="+body)
+	return cmd.Run()
+}
+
 func pickFolderNative(title, initial string) (path string, cancelled bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

@@ -47,6 +47,8 @@ usage:
   sessionbridge resolve  KEY local|server           pick a copy of a chat that changed on two computers
   sessionbridge pathmap  sync                       merge Windows <-> Linux pathmap entries with your server
   sessionbridge autosync status | install [--every 30m] | uninstall   manage automatic background uploads
+  sessionbridge drive    connect | status | folders | mkdir NAME | use FOLDER | passphrase [--generate] | disconnect [--everywhere]
+                                                    keep backups in your own Google Drive instead of a server
   sessionbridge remote   test | ls | push ARCHIVE | pull REMOTE_NAME [--allow-plain]
   sessionbridge update [--check]                    pull GitHub main (git clone) or download the latest release, install, and re-point launcher + auto-sync
   sessionbridge version                             show this build's version and commit
@@ -164,6 +166,8 @@ func run(args []string) error {
 	allowPlain := fs.Bool("allow-plain", false, "restore, remote pull: accept an unencrypted server backup while encryption is on")
 	check := fs.Bool("check", false, "update: only report whether a newer build exists")
 	confirm := fs.Bool("confirm", false, "sync: ask with a desktop popup before changing anything (no answer = skip)")
+	everywhere := fs.Bool("everywhere", false, "drive disconnect: also sign out your other computers")
+	generate := fs.Bool("generate", false, "drive passphrase: make a strong one and show it")
 	every := fs.Duration("every", 30*time.Minute, "autosync install: interval between background uploads")
 
 	pos, err := parse(fs, args)
@@ -209,6 +213,9 @@ func run(args []string) error {
 			fmt.Printf(", uploaded to %s", sum.RemoteUploaded)
 		}
 		fmt.Println(")")
+		for _, k := range sum.Unreadable {
+			fmt.Printf("  WARN: %s could not be read and is not in this backup\n", k)
+		}
 		return nil
 	case "list":
 		return list(svc, cfg)
@@ -395,6 +402,8 @@ func run(args []string) error {
 		}
 		fmt.Printf("preset %q complete: %s (%.1f MB)\n", pos[0], sum.ArchivePath, float64(sum.SizeBytes)/1e6)
 		return nil
+	case "drive":
+		return runDrive(svc, pos, *everywhere, *generate)
 	case "remote":
 		return runRemote(svc, pos, *allowPlain)
 	case "sync":
@@ -460,6 +469,10 @@ func runRemote(svc *app.Service, pos []string, allowPlain bool) error {
 		if err != nil {
 			return err
 		}
+		if svc.Config().Remote.IsDrive() {
+			fmt.Printf("OK: %s folder=%s writable=%v latency=%dms\n", res.Host, res.RemoteDir, res.Writable, res.LatencyMs)
+			return nil
+		}
 		fmt.Printf("OK: %s:%d dir=%s writable=%v fingerprint=%s latency=%dms\n",
 			res.Host, res.Port, res.RemoteDir, res.Writable, res.Fingerprint, res.LatencyMs)
 		return nil
@@ -512,11 +525,14 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 		return errors.New("cannot set both --push-only and --pull-only")
 	}
 	pull, push := !pushOnly, !pullOnly
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), svc.TransferTimeout())
 	defer cancel()
 
 	if apply && confirm {
 		ok, err := confirmSync(ctx, svc, pull, push)
+		if n := svc.DriveNotice(err); n != nil {
+			_ = gui.Notify(n.Title, n.Body)
+		}
 		if err != nil || !ok {
 			return err
 		}
@@ -533,7 +549,10 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(res)
+		if err := enc.Encode(res); err != nil {
+			return err
+		}
+		return syncFailures(res)
 	}
 	if !apply {
 		st := res.StatusBefore
@@ -560,7 +579,7 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 			fmt.Printf("\n  Note: these apps are running, so their sessions will be skipped on pull (close them to include): %s\n", strings.Join(st.RunningApps, ", "))
 		}
 		if st.InSync {
-			fmt.Println("\nAlready in sync with your server.")
+			fmt.Printf("\nAlready in sync with %s.\n", place(svc))
 		} else {
 			fmt.Println("\nRe-run with `sessionbridge sync --yes` to apply.")
 		}
@@ -575,7 +594,23 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 	for _, w := range res.Warnings {
 		fmt.Println("  WARN:", w)
 	}
+	return syncFailures(res)
+}
+
+// syncFailures makes the command fail when some chats did not make it, so auto-sync's log shows it.
+func syncFailures(res *app.SyncResult) error {
+	if res.FailedSessions > 0 {
+		return fmt.Errorf("%d chat(s) could not be synced (see the warnings)", res.FailedSessions)
+	}
 	return nil
+}
+
+// place names where backups go, inside a sentence.
+func place(svc *app.Service) string {
+	if svc.Config().Remote.IsDrive() {
+		return "Google Drive"
+	}
+	return "your server"
 }
 
 // confirmSync asks the user in a desktop popup; it returns false (and changes nothing) unless they press Sync.
@@ -597,15 +632,15 @@ func confirmSync(ctx context.Context, svc *app.Service, pull, push bool) (bool, 
 		nPush = len(st.LocalNewer)
 	}
 	if nPull+nPush == 0 {
-		fmt.Println("Already in sync with your server; nothing to confirm.")
+		fmt.Printf("Already in sync with %s; nothing to confirm.\n", place(svc))
 		return false, nil
 	}
 	var parts []string
 	if nPull > 0 {
-		parts = append(parts, fmt.Sprintf("download %d newer session(s) from your server", nPull))
+		parts = append(parts, fmt.Sprintf("download %d newer session(s) from %s", nPull, place(svc)))
 	}
 	if nPush > 0 {
-		parts = append(parts, fmt.Sprintf("upload %d changed session(s) to your server", nPush))
+		parts = append(parts, fmt.Sprintf("upload %d changed session(s) to %s", nPush, place(svc)))
 	}
 	body := "SessionBridge wants to " + strings.Join(parts, " and ") + ". Skip or ignore to cancel."
 	ok, err := gui.Confirm("Sync chat sessions?", body)
@@ -737,15 +772,21 @@ func doctor(svc *app.Service) error {
 		}
 	}
 	fmt.Printf("\nPathMap pairs: %d\n", len(cfg.PathMap))
-	if cfg.Remote.Host != "" {
+	if cfg.Remote.Configured() {
 		res, err := svc.RemoteTest(context.Background())
-		if err != nil {
+		if cfg.Remote.IsDrive() {
+			if err != nil {
+				fmt.Printf("Google Drive: ERROR (%v)\n", err)
+			} else {
+				fmt.Printf("Google Drive: OK (%s, folder %s, writable=%v %dms)\n", cfg.Remote.Drive.AccountEmail, res.RemoteDir, res.Writable, res.LatencyMs)
+			}
+		} else if err != nil {
 			fmt.Printf("your server:  ERROR (%v)\n", err)
 		} else {
 			fmt.Printf("your server:  OK (%s:%d writable=%v %dms)\n", res.Host, res.Port, res.Writable, res.LatencyMs)
 		}
 	} else {
-		fmt.Println("your server:  not configured")
+		fmt.Println("Backup storage: no server or Google Drive connected")
 	}
 	return nil
 }

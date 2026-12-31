@@ -244,7 +244,7 @@ func TestSFTPSharedPathMapRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	pm0, err := c.ReadPathMap(ctx)
+	pm0, _, err := c.ReadPathMap(ctx)
 	if err != nil || pm0 != nil {
 		t.Fatalf("expected nil,nil on missing shared-pathmap.json, got %+v %v", pm0, err)
 	}
@@ -254,9 +254,29 @@ func TestSFTPSharedPathMapRoundTrip(t *testing.T) {
 	if err := c.WritePathMap(ctx, want); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.ReadPathMap(ctx)
-	if err != nil || len(got) != 1 || got[0] != want[0] {
-		t.Fatalf("ReadPathMap got %+v (err=%v), want %+v", got, err, want)
+	got, stale, err := c.ReadPathMap(ctx)
+	if err != nil || stale || len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("ReadPathMap got %+v (stale=%v err=%v), want %+v", got, stale, err, want)
+	}
+
+	// Turning encryption on: the plain copy still reads, is reported as stale, and is unreadable once rewritten.
+	c.cfg.Encrypt, c.secrets.ArchivePassphrase = true, "vpc-pass"
+	if got, stale, err := c.ReadPathMap(ctx); err != nil || !stale || len(got) != 1 {
+		t.Fatalf("plain copy with encryption on: %+v stale=%v err=%v", got, stale, err)
+	}
+	if err := c.WritePathMap(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(remoteRoot, "shared", SharedPathMapName))
+	if err != nil || strings.Contains(string(b), "David") || strings.Contains(string(b), "linux") {
+		t.Fatalf("path map is readable on the server (err=%v): %q", err, b)
+	}
+	if got, stale, err := c.ReadPathMap(ctx); err != nil || stale || len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("encrypted path map: %+v stale=%v err=%v", got, stale, err)
+	}
+	c.secrets.ArchivePassphrase = "other"
+	if _, _, err := c.ReadPathMap(ctx); err == nil {
+		t.Fatal("wrong passphrase opened the path map")
 	}
 }
 
@@ -341,11 +361,11 @@ func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
 	m := func(keys ...string) *archive.Manifest {
 		var ss []archive.SessionEntry
 		for _, k := range keys {
-			ss = append(ss, archive.SessionEntry{Key: k, Updated: t0})
+			ss = append(ss, archive.SessionEntry{Key: k, Updated: t0, Files: []string{k}})
 		}
 		return &archive.Manifest{Sessions: ss}
 	}
-	got := prunable([]retainItem{
+	got := Prunable([]RetainItem{
 		{Name: "new", Time: t0.Add(4 * time.Hour), Manifest: m("linux:a")},
 		{Name: "dup", Time: t0.Add(3 * time.Hour), Manifest: m("linux:a")},              // superseded -> prune
 		{Name: "windows", Time: t0.Add(2 * time.Hour), Manifest: m("win:b", "linux:a")}, // only copy of win:b -> keep
@@ -353,7 +373,34 @@ func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
 		{Name: "win-old", Time: t0, Manifest: m("win:b")},                               // covered by "windows" -> prune
 	}, 1)
 	if strings.Join(got, ",") != "dup,win-old" {
-		t.Fatalf("prunable = %v", got)
+		t.Fatalf("Prunable = %v", got)
+	}
+}
+
+// A chat an older version failed to read never covers another copy; what was saved of it stays
+// until a complete copy exists.
+func TestPrunableIgnoresUnreadChats(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	item := func(name string, age int, files ...string) RetainItem {
+		at := t0.Add(-time.Duration(age) * time.Hour)
+		return RetainItem{Name: name, Time: at, Manifest: &archive.Manifest{Sessions: []archive.SessionEntry{
+			{Key: "antigravity:c", ID: "c", Format: "db", Updated: at, Files: files}}}}
+	}
+	chat, notes := "antigravity/data/conversations/c.db", "antigravity/data/brain/c/task.md"
+	for _, tc := range []struct {
+		name  string
+		archs []RetainItem
+		want  string
+	}{
+		{"empty entry covers nothing", []RetainItem{item("empty", 0), item("good", 1, chat)}, ""},
+		{"empty entry is worthless", []RetainItem{item("good", 0, chat), item("empty", 1)}, "empty"},
+		{"notes alone cover nothing", []RetainItem{item("notes", 0, notes), item("good", 1, chat)}, ""},
+		{"only copy of the notes stays", []RetainItem{item("empty", 0), item("notes", 1, notes)}, ""},
+		{"complete copy replaces the notes", []RetainItem{item("good", 0, chat, notes), item("notes", 1, notes)}, "notes"},
+	} {
+		if got := strings.Join(Prunable(tc.archs, 1), ","); got != tc.want {
+			t.Errorf("%s: deleted %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

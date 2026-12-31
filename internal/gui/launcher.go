@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+
+	"sessionbridge/internal/browser"
 )
 
 // launchWindow opens a chromeless desktop app window pointing at url when Chromium/Edge/Brave
@@ -26,8 +28,7 @@ func launchWindow(url, profileDir string) (*exec.Cmd, bool) {
 				}
 			}
 		}
-		cmd := exec.Command("cmd", "/c", "start", "", url)
-		_ = cmd.Start()
+		_ = browser.Open(url)
 		return nil, false
 	}
 
@@ -44,8 +45,7 @@ func launchWindow(url, profileDir string) (*exec.Cmd, bool) {
 			}
 		}
 	}
-	cmd := exec.Command("xdg-open", url)
-	_ = cmd.Start()
+	_ = browser.Open(url)
 	return nil, false
 }
 
