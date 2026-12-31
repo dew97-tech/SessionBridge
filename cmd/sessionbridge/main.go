@@ -533,7 +533,10 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(res)
+		if err := enc.Encode(res); err != nil {
+			return err
+		}
+		return syncFailures(res)
 	}
 	if !apply {
 		st := res.StatusBefore
@@ -574,6 +577,14 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 	fmt.Println()
 	for _, w := range res.Warnings {
 		fmt.Println("  WARN:", w)
+	}
+	return syncFailures(res)
+}
+
+// syncFailures makes the command fail when some chats did not make it, so auto-sync's log shows it.
+func syncFailures(res *app.SyncResult) error {
+	if res.FailedSessions > 0 {
+		return fmt.Errorf("%d chat(s) could not be synced (see the warnings)", res.FailedSessions)
 	}
 	return nil
 }

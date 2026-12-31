@@ -31,7 +31,7 @@ type TrashItem struct {
 // that Rollback can undo. If a move fails, everything already moved is put back.
 func Trash(items []TrashItem, rows []IndexRow, profiles []string, title, safetyDest string) (string, error) {
 	now := time.Now().UTC()
-	ts := now.Format("20060102T150405.000000000Z")
+	ts := now.Format(stampFormat)
 	j := Journal{Timestamp: now, Kind: KindDelete, Title: title, Profiles: profiles, Rows: rows}
 	undo := func() {
 		for i := len(j.Moves) - 1; i >= 0; i-- {
@@ -107,7 +107,7 @@ func undelete(journalPath string, j Journal, res *RollbackResult) error {
 		}
 	}
 	if len(res.Warnings) == 0 {
-		_ = os.Rename(journalPath, journalPath+".undone")
+		_ = os.Rename(journalPath, journalPath+undoneExt)
 	}
 	return nil
 }

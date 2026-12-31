@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"sessionbridge/internal/archive"
@@ -188,6 +189,14 @@ func Preflight(o Options) (*PreflightReport, error) {
 			if dir == "" {
 				var ferr error
 				dir, ferr = fallbackDir(re.Path, cross)
+				if ferr != nil && sessionMode && !slices.ContainsFunc(chosen, func(s archive.SessionEntry) bool { return s.Profile == pe.Name }) {
+					rep.Checks = append(rep.Checks, PreflightCheck{
+						Name:   p.Label() + " folder",
+						Status: "warn",
+						Detail: fmt.Sprintf("%s was not found on this computer. The chats are restored without their %s entry.", p.Label(), p.Label()),
+					})
+					continue
+				}
 				if ferr != nil {
 					rep.CanProceed = false
 					rep.Checks = append(rep.Checks, PreflightCheck{

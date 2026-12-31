@@ -48,12 +48,12 @@ type Preset struct {
 // RemoteConfig holds non-secret settings for server (SFTP) sync.
 type RemoteConfig struct {
 	Enabled   bool   `json:"enabled"`
-	Provider  string `json:"provider"`  // default "HOSTTIER"
-	Protocol  string `json:"protocol"`  // "sftp"
+	Provider  string `json:"provider"` // default "HOSTTIER"
+	Protocol  string `json:"protocol"` // "sftp"
 	Host      string `json:"host"`
-	Port      int    `json:"port"`      // default 22
+	Port      int    `json:"port"` // default 22
 	User      string `json:"user"`
-	Auth      string `json:"auth"`      // "password" or "key"
+	Auth      string `json:"auth"` // "password" or "key"
 	KeyPath   string `json:"key_path,omitempty"`
 	RemoteDir string `json:"remote_dir"` // e.g. "/backups/sessionbridge"
 	Encrypt   bool   `json:"encrypt,omitempty"`
@@ -70,8 +70,18 @@ type Config struct {
 	OnConflict string            `json:"on_conflict,omitempty"`
 	Overrides  map[string]string `json:"overrides"`
 	PathMap    pathmap.Map       `json:"pathmap"`
-	Presets    map[string]Preset `json:"presets,omitempty"`
-	Remote     RemoteConfig      `json:"remote,omitempty"`
+	// PathMapBase is what the last sync saw. It lives next to PathMap so the two always match.
+	PathMapBase *PathMapBase      `json:"pathmap_base,omitempty"`
+	Presets     map[string]Preset `json:"presets,omitempty"`
+	Remote      RemoteConfig      `json:"remote,omitempty"`
+}
+
+// PathMapBase remembers both sides of the last folder-mapping sync, so the next one can tell an
+// edit or a removal from a pair the other side never had.
+type PathMapBase struct {
+	Server string      `json:"server"` // where Remote was read; another server starts over
+	Local  pathmap.Map `json:"local"`
+	Remote pathmap.Map `json:"remote"`
 }
 
 // ShouldAutoVerify returns whether post-backup verification is enabled (defaults to true).
@@ -177,7 +187,9 @@ func StatePath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPat
 func HistoryPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "history.jsonl") }
 
 // KnownHostsPath returns known_hosts next to cfgPath.
-func KnownHostsPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "known_hosts") }
+func KnownHostsPath(cfgPath string) string {
+	return filepath.Join(filepath.Dir(cfgPath), "known_hosts")
+}
 
 // DefaultConfig returns a Config initialized with sensible defaults.
 func DefaultConfig() Config {
@@ -326,6 +338,45 @@ func SaveState(path string, s State) error {
 	return writeAtomic(path, append(b, '\n'), 0o600)
 }
 
+// UpdateState applies change to state.json as it is now, not as this process last read it, so the
+// desktop app, the terminal and auto-sync do not erase each other's records. cur is used only when
+// the file cannot be read.
+func UpdateState(path string, cur State, change func(*State)) (State, error) {
+	if path == "" {
+		change(&cur)
+		return cur, nil
+	}
+	defer lockState(path).Release()
+	st, err := LoadState(path)
+	if err != nil {
+		st = cur
+	}
+	change(&st)
+	return st, SaveState(path, st)
+}
+
+// ReloadState reads state.json without crossing another process's update.
+func ReloadState(path string) (State, error) {
+	defer lockState(path).Release()
+	return LoadState(path)
+}
+
+// lockState waits briefly for state.json. An update takes milliseconds, so rather than fail the
+// caller it goes on without the lock when that does not work out.
+func lockState(path string) *Lock {
+	if path == "" {
+		return nil
+	}
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if l, err := acquire(filepath.Join(filepath.Dir(path), "state.lock")); err == nil {
+			return l
+		}
+		if time.Now().After(end) {
+			return nil
+		}
+	}
+}
+
 // AddRecent pushes p to the front of a capped list (max 10) without duplicates.
 func AddRecent(list []string, p string, max int) []string {
 	p = strings.TrimSpace(p)
@@ -430,10 +481,13 @@ func AcquireLock(dir string) (*Lock, error) {
 	if dir == "" {
 		dir = Dir()
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	return acquire(filepath.Join(dir, "sessionbridge.lock"))
+}
+
+func acquire(p string) (*Lock, error) {
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return nil, err
 	}
-	p := filepath.Join(dir, "sessionbridge.lock")
 	for attempt := 0; attempt < 2; attempt++ {
 		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
@@ -472,10 +526,10 @@ func isLockAlive(p string) bool {
 	if err != nil {
 		return true
 	}
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) == 0 {
-		return false
+	if len(b) == 0 && time.Since(st.ModTime()) < 5*time.Second {
+		return true // just created; its owner is about to write the pid
 	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	pid, err := strconv.Atoi(strings.TrimSpace(lines[0]))
 	if err != nil || pid <= 0 {
 		return false

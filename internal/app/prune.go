@@ -102,13 +102,7 @@ func (s *Service) CleanArchive(ctx context.Context, req CleanArchiveRequest, pro
 	}
 
 	if !fromRemoteCache {
-		s.mu.Lock()
-		if s.state.VerifiedArchives == nil {
-			s.state.VerifiedArchives = map[string]time.Time{}
-		}
-		s.state.VerifiedArchives[absPath] = time.Now().UTC()
-		_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
-		s.mu.Unlock()
+		s.updateState(func(st *config.State) { st.VerifiedArchives[absPath] = time.Now().UTC() })
 	}
 
 	res := &CleanArchiveResult{

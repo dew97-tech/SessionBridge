@@ -1751,6 +1751,7 @@ function showBackupResult(sum) {
   showModal('Backup complete', `
     ${DONE_MARK}
     ${vpcBanner}
+    ${(sum.unreadable || []).length ? `<div class="warn-banner">${ICO.warn}<div>${plural(sum.unreadable.length, 'chat', 'chats')} could not be read and ${sum.unreadable.length === 1 ? 'is' : 'are'} not in this backup.</div></div>` : ''}
     <div class="summary-strip">
       <div class="stat-pair"><strong>${sum.sessions_count}</strong><span class="muted">sessions</span></div>
       <div class="stat-pair"><strong>${sum.files_count}</strong><span class="muted">files</span></div>
@@ -4011,16 +4012,18 @@ async function homeSync() {
       runJobModal('Syncing your chats', '/api/sync/run', body, async res => {
         await loadBackupSessions();
         await loadSyncStatus();
+        if (res.pathmap) state.config.pathmap = res.pathmap.pairs || [];
         const done = [];
         if (res.pushed) done.push(`uploaded ${plural(res.pushed_sessions, 'chat', 'chats')}`);
         if (res.pulled_sessions) done.push(`brought in ${plural(res.pulled_sessions, 'chat', 'chats')}`);
         const both = (res.conflicts || []).length;
         const pick = both ? `<div class="warn-banner">${ICO.warn}<div>${plural(both, 'chat', 'chats')} changed on both computers. This computer’s longer copy was kept. Use Compare on Home to pick one.</div></div>` : '';
+        const failed = res.failed_sessions ? `<div class="warn-banner">${ICO.warn}<div>${plural(res.failed_sessions, 'chat', 'chats')} could not be synced. The notes say why.</div></div>` : '';
         const notes = (res.warnings || []).filter(w => !w.includes('changed on both computers'));
         const warn = notes.length
           ? `<details class="home-details"><summary>${plural(notes.length, 'note', 'notes')}</summary><p class="muted">${notes.map(esc).join('<br>')}</p></details>`
           : '';
-        showModal('Sync finished', `${both && !done.length ? '' : DONE_MARK}<p>${done.length ? 'SessionBridge ' + esc(done.join(' and ')) + '.' : 'Nothing needed to change.'}</p>${pick}${warn}`,
+        showModal('Sync finished', `${(both || failed) && !done.length ? '' : DONE_MARK}<p>${done.length ? 'SessionBridge ' + esc(done.join(' and ')) + '.' : 'Nothing needed to change.'}</p>${failed}${pick}${warn}`,
           [{ label: 'Done', cls: 'btn-primary', onClick: closeModal }]);
       }, null, travelHTML(push, pull));
     } },

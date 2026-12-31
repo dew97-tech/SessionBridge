@@ -341,7 +341,7 @@ func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
 	m := func(keys ...string) *archive.Manifest {
 		var ss []archive.SessionEntry
 		for _, k := range keys {
-			ss = append(ss, archive.SessionEntry{Key: k, Updated: t0})
+			ss = append(ss, archive.SessionEntry{Key: k, Updated: t0, Files: []string{k}})
 		}
 		return &archive.Manifest{Sessions: ss}
 	}

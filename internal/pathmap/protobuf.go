@@ -353,3 +353,87 @@ func extractEntryID(entry []byte) string {
 	}
 	return ""
 }
+
+// ProtobufPutBack returns live with the map entries named in ids as they are in before: changed
+// ones reverted, missing ones added, and ones that before does not have dropped.
+func ProtobufPutBack(live, before []byte, ids []string) ([]byte, bool) {
+	liveFields, ok := protoFields(live)
+	if !ok {
+		return nil, false
+	}
+	oldFields, ok := protoFields(before)
+	if !ok {
+		return nil, false
+	}
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id] = id != ""
+	}
+	old := map[string][]byte{}
+	for _, f := range oldFields {
+		if want[f.id] {
+			old[f.id] = f.raw
+		}
+	}
+	var out bytes.Buffer
+	for _, f := range liveFields {
+		if !want[f.id] {
+			out.Write(f.raw)
+			continue
+		}
+		out.Write(old[f.id])
+		delete(old, f.id)
+	}
+	for _, f := range oldFields {
+		if raw, ok := old[f.id]; ok {
+			out.Write(raw)
+			delete(old, f.id)
+		}
+	}
+	return out.Bytes(), true
+}
+
+type protoField struct {
+	raw []byte
+	id  string // the entry's key, for length-delimited fields
+}
+
+func protoFields(data []byte) ([]protoField, bool) {
+	var out []protoField
+	for off := 0; off < len(data); {
+		start := off
+		tag, n := binary.Uvarint(data[off:])
+		if n <= 0 || tag>>3 == 0 {
+			return nil, false
+		}
+		off += n
+		id := ""
+		switch tag & 7 {
+		case 0:
+			_, vn := binary.Uvarint(data[off:])
+			if vn <= 0 {
+				return nil, false
+			}
+			off += vn
+		case 1:
+			off += 8
+		case 5:
+			off += 4
+		case 2:
+			length, ln := binary.Uvarint(data[off:])
+			if ln <= 0 || length > uint64(len(data)-off-ln) {
+				return nil, false
+			}
+			off += ln
+			id = extractEntryID(data[off : off+int(length)])
+			off += int(length)
+		default:
+			return nil, false
+		}
+		if off > len(data) {
+			return nil, false
+		}
+		out = append(out, protoField{data[start:off], id})
+	}
+	return out, true
+}
