@@ -137,7 +137,12 @@ func (c *Client) send(ctx context.Context, method, target string, header http.He
 		req.Header.Set("Authorization", "Bearer "+tok)
 		res, err := c.http.Do(req)
 		if err != nil {
-			return nil, err
+			// net/http puts the address into the error, and an upload address works like a password.
+			var ue *url.Error
+			if errors.As(err, &ue) {
+				err = ue.Err
+			}
+			return nil, fmt.Errorf("reach Google Drive at %s: %w", req.URL.Host, err)
 		}
 		if res.StatusCode == http.StatusUnauthorized && try == 0 {
 			_ = res.Body.Close()

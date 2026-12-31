@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,5 +61,21 @@ func TestStateAndConfigAreCopies(t *testing.T) {
 	svc.Config().Presets["x"] = config.Preset{}
 	if len(svc.State().VerifiedArchives)+len(svc.Config().Overrides)+len(svc.Config().Presets) != 0 {
 		t.Fatal("callers share the service's maps")
+	}
+}
+
+func TestFriendlyGoogleErrors(t *testing.T) {
+	for raw, want := range map[string]string{
+		`Google Drive answered 403 accessNotConfigured: Google Drive API has not been used in project 1, visit https://console.developers.google.com/apis/api/drive.googleapis.com`: "not enabled",
+		`reach Google Drive at www.googleapis.com: dial tcp: lookup failed`:                "Can’t reach Google Drive",
+		`Google Drive is full: this backup needs 5.0 MB, 1.0 MB are free`:                  "full",
+		`the Google Drive backup folder was deleted or moved to the trash`:                 "gone",
+		`Google sign-in was cancelled`:                                                     "not connected",
+		`Google no longer accepts the saved sign-in: connect Google Drive again`:           "sign in again",
+		`this build has no Google client: put google-client.json in the ... config folder`: "can’t sign in to Google yet",
+	} {
+		if got := FriendlyError(errors.New(raw)); !strings.Contains(got.Summary, want) || got.Hint == "" || got.Detail != raw {
+			t.Errorf("%s\n -> %+v", raw, got)
+		}
 	}
 }

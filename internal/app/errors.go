@@ -120,7 +120,13 @@ func FriendlyError(err error) FriendlyErr {
 			Hint:    "Use at least 12 characters, and the same passphrase on every computer.",
 			Detail:  raw,
 		}
-	case strings.Contains(low, "reach google's sign-in service"), strings.Contains(low, "googleapis.com"):
+	case strings.Contains(low, "accessnotconfigured"):
+		return FriendlyErr{
+			Summary: "The Google Drive API is not enabled for this app’s Google project.",
+			Hint:    "The owner of the Google client can enable it in the Google Cloud console.",
+			Detail:  raw,
+		}
+	case strings.Contains(low, "reach google's sign-in service"), strings.Contains(low, "reach google drive at"):
 		return FriendlyErr{
 			Summary: "Can’t reach Google Drive.",
 			Hint:    "Check your internet connection and try again.",

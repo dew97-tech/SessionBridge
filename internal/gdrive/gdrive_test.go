@@ -498,6 +498,17 @@ func TestClearProblems(t *testing.T) {
 		t.Fatalf("quota refused %d times: %v", calls.Load(), err)
 	}
 
+	// A lost connection must not put the upload address, which works like a password, into the error.
+	intercept(g, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPut {
+			return false
+		}
+		panic(http.ErrAbortHandler)
+	})
+	if _, err := c.Upload(ctx, arch, nil); err == nil || strings.Contains(err.Error(), "upload_id") {
+		t.Fatalf("lost connection: %v", err)
+	}
+
 	calls.Store(0)
 	intercept(g, func(w http.ResponseWriter, r *http.Request) bool {
 		calls.Add(1)

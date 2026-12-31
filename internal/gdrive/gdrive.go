@@ -473,6 +473,9 @@ func (c *Client) Upload(ctx context.Context, localArchivePath string, prog progr
 	if ix, err = remote.EncryptBytes(ix, c.opt.Passphrase); err != nil {
 		return "", err
 	}
+	if len(ix) > maxSmallFile { // no computer could list it
+		return "", errors.New("this backup has too many files for Google Drive: back up fewer apps or chats at once")
+	}
 	ids, err := c.newIDs(ctx, 2)
 	if err != nil {
 		return "", err
