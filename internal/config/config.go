@@ -153,6 +153,7 @@ type Secrets struct {
 	RemotePassword      string `json:"remote_password,omitempty"`
 	RemoteKeyPassphrase string `json:"remote_key_passphrase,omitempty"`
 	ArchivePassphrase   string `json:"archive_passphrase,omitempty"`
+	DriveRefreshToken   string `json:"drive_refresh_token,omitempty"` // only where there is no system keyring
 }
 
 // State tracks recent destinations/targets and verified archive timestamps in state.json.
@@ -164,6 +165,8 @@ type State struct {
 	SyncConflicts map[string]SyncConflict `json:"sync_conflicts,omitempty"`
 	// Deleted says when chats were deleted on this computer, so sync does not bring the same copy back.
 	Deleted map[string]time.Time `json:"deleted,omitempty"`
+	// DriveSignInReported is set once automatic sync has said that Google Drive needs a new sign-in.
+	DriveSignInReported bool `json:"drive_sign_in_reported,omitempty"`
 }
 
 // SyncConflict remembers which server copy a sync refused to put over a longer local chat.

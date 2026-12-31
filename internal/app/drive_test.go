@@ -1,0 +1,292 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zalando/go-keyring"
+
+	"sessionbridge/internal/config"
+	"sessionbridge/internal/gdrive"
+	"sessionbridge/internal/googleauth"
+	"sessionbridge/internal/googletest"
+	"sessionbridge/internal/pathmap"
+	"sessionbridge/internal/proc"
+)
+
+const drivePass = "a long test passphrase"
+
+// driveMachine is a computer with one Claude Code chat per id, set up for the fake Google client.
+// HOME points at it until the next call; use the returned function to go back to it.
+func driveMachine(t *testing.T, chats ...string) (*Service, func()) {
+	t.Helper()
+	home := t.TempDir()
+	use := func() {
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
+	}
+	use()
+	for _, id := range chats {
+		writeFile(t, filepath.Join(home, ".claude", "projects", "-w-app", id+".jsonl"),
+			`{"type":"user","cwd":"/w/app","message":{"content":"hello from `+id+`"}}`+"\n")
+	}
+	dir := filepath.Join(home, ".config", "sessionbridge")
+	writeFile(t, filepath.Join(dir, googleauth.ClientFile),
+		`{"installed":{"client_id":"`+googletest.Client.ID+`","client_secret":"`+googletest.Client.Secret+`"}}`)
+	svc, err := New(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.procsLister = func() ([]proc.Process, error) { return nil, nil }
+	cfg := svc.Config()
+	cfg.Dest = filepath.Join(home, "backups")
+	if err := svc.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	return svc, use
+}
+
+func connectDrive(t *testing.T, svc *Service, pass string) {
+	t.Helper()
+	if _, err := svc.ConnectDrive(context.Background(), googletest.Browse); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.UpdateSecrets(nil, nil, &pass); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDriveSyncBetweenTwoComputers(t *testing.T) {
+	g := googletest.Start(t)
+	keyring.MockInit()
+	ctx := context.Background()
+
+	a, useA := driveMachine(t, "chatA")
+	connectDrive(t, a, drivePass)
+	f, err := a.CreateDriveFolder(ctx, "Work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := a.UseDriveFolder(ctx, f.ID); err != nil || info.Backups != 0 {
+		t.Fatalf("use folder: %+v %v", info, err)
+	}
+	cfg := a.Config()
+	cfg.PathMap = pathmap.Map{{Windows: `C:\Work`, Linux: "/w"}}
+	if err := a.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.RunSync(ctx, SyncRequest{}, nil)
+	if err != nil || !res.Pushed || res.PushedSessions != 1 || !strings.HasPrefix(res.PushedArchive, "Work/") {
+		t.Fatalf("first sync: %+v %v", res, err)
+	}
+	st, err := a.SyncStatus(ctx)
+	if err != nil || !st.InSync || st.RemoteHost != "Google Drive" || st.RemoteDir != "Work" || st.BackedUpStatus["claude-code:chatA"] != "synced" {
+		t.Fatalf("status after sync: %+v %v", st, err)
+	}
+	loc, err := a.ListLocalArchives("")
+	if err != nil || len(loc) != 1 {
+		t.Fatalf("local archives: %+v %v", loc, err)
+	}
+	if loc = a.AnnotateLocalArchivesWithVPS(ctx, loc); !loc[0].OnVPS {
+		t.Fatal("the uploaded archive is not recognised in Drive")
+	}
+
+	b, _ := driveMachine(t, "chatB")
+	connectDrive(t, b, "a different long passphrase")
+	folders, err := b.DriveFolders(ctx)
+	if err != nil || len(folders) != 1 || folders[0].ID != f.ID {
+		t.Fatalf("second computer sees %+v %v", folders, err)
+	}
+	if info, err := b.UseDriveFolder(ctx, f.ID); err != nil || info.Backups != 1 || info.Locked != 1 {
+		t.Fatalf("wrong passphrase not noticed: %+v %v", info, err)
+	}
+	right := drivePass
+	if err := b.UpdateSecrets(nil, nil, &right); err != nil {
+		t.Fatal(err)
+	}
+	res, err = b.RunSync(ctx, SyncRequest{}, nil)
+	if err != nil || res.PulledSessions != 1 || res.PushedSessions != 1 {
+		t.Fatalf("second computer: %+v %v", res, err)
+	}
+	if len(b.Config().PathMap) != 1 {
+		t.Fatal("folder pairs were not shared")
+	}
+	if _, err := b.localSession("claude-code:chatA"); err != nil {
+		t.Fatalf("chat did not arrive: %v", err)
+	}
+
+	useA()
+	if res, err = a.RunSync(ctx, SyncRequest{}, nil); err != nil || res.PulledSessions != 1 || res.Pushed {
+		t.Fatalf("back on the first computer: %+v %+v %v", res, res.StatusBefore, err)
+	}
+
+	// Signed out at Google: said once, not at every automatic sync.
+	g.SignOut()
+	_, err = a.SyncStatus(ctx)
+	if !errors.Is(err, googleauth.ErrReconnect) || FriendlyError(err).Summary != "Google Drive needs you to sign in again." {
+		t.Fatalf("signed out: %v", err)
+	}
+	if !a.ReportDriveSignIn(err) || a.ReportDriveSignIn(err) || a.ReportDriveSignIn(errors.New("offline")) {
+		t.Fatal("the sign-in notice must be shown exactly once")
+	}
+	if _, err := a.ConnectDrive(ctx, googletest.Browse); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := a.SyncStatus(ctx); err != nil || !st.InSync || a.State().DriveSignInReported {
+		t.Fatalf("after signing in again: %+v %v", st, err)
+	}
+}
+
+func TestDriveNeedsAccountFolderAndPassphrase(t *testing.T) {
+	g := googletest.Start(t)
+	keyring.MockInit()
+	ctx := context.Background()
+	svc, _ := driveMachine(t)
+
+	if _, err := svc.DriveFolders(ctx); !errors.Is(err, errDriveNotConnected) {
+		t.Fatalf("not connected: %v", err)
+	}
+	connectDrive(t, svc, "short")
+	f, err := svc.CreateDriveFolder(ctx, "Personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UseDriveFolder(ctx, f.ID); !errors.Is(err, errDrivePassphrase) || svc.Config().Remote.IsDrive() {
+		t.Fatalf("short passphrase: %v", err)
+	}
+	long := drivePass
+	if err := svc.UpdateSecrets(nil, nil, &long); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UseDriveFolder(ctx, "id-999"); !errors.Is(err, gdrive.ErrFolderMissing) {
+		t.Fatalf("unknown folder: %v", err)
+	}
+	if _, err := svc.UseDriveFolder(ctx, f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if st := svc.DriveStatus(); !st.Available || !st.Connected || !st.Active || st.TokenInFile || st.Email != "me@example.com" || st.FolderName != "Personal" {
+		t.Fatalf("status %+v", st)
+	}
+	if _, err := svc.RenameRemoteFolder(ctx, "/x"); err == nil {
+		t.Fatal("server folder rename ran for Google Drive")
+	}
+
+	// Another account must not take over silently: work chats would end up in a private Drive.
+	g.Account = "other@example.com"
+	if _, err := svc.ConnectDrive(ctx, googletest.Browse); err == nil || !strings.Contains(err.Error(), "other@example.com") {
+		t.Fatalf("other account: %v", err)
+	}
+	if _, err := svc.DriveFolders(ctx); err != nil || svc.DriveStatus().Email != "me@example.com" {
+		t.Fatalf("the first account was disturbed: %v", err)
+	}
+
+	// The token is in the keyring and in no file.
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(svc.ConfigPath()), "*.json*"))
+	for _, p := range files {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "refresh-") || strings.Contains(string(b), "access-") {
+			t.Errorf("%s holds a Google token", filepath.Base(p))
+		}
+	}
+}
+
+func TestDriveDisconnect(t *testing.T) {
+	googletest.Start(t)
+	keyring.MockInit()
+	ctx := context.Background()
+	setUp := func(svc *Service) string {
+		connectDrive(t, svc, drivePass)
+		l, err := svc.DriveFolders(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(l) == 0 {
+			f, err := svc.CreateDriveFolder(ctx, "Work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			l = append(l, *f)
+		}
+		if _, err := svc.UseDriveFolder(ctx, l[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		return svc.Config().Remote.Drive.AccountID
+	}
+	a, _ := driveMachine(t)
+	b, _ := driveMachine(t)
+	id := setUp(a)
+	// Both computers share the mock keyring, so b keeps its token in its file.
+	keyring.MockInitWithError(errors.New("no keyring"))
+	setUp(b)
+	if !b.DriveStatus().TokenInFile {
+		t.Fatal("status does not say that the token is in a file")
+	}
+	if st, err := os.Stat(config.SecretsPath(b.ConfigPath())); err != nil || st.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
+		t.Fatalf("secrets.json: %v %v", st, err)
+	}
+	reopened, err := New(b.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.DriveFolders(ctx); err != nil {
+		t.Fatalf("saved sign-in after a restart: %v", err)
+	}
+
+	keyring.MockInit()
+	if err := googleauth.SaveToKeyring(id, a.driveSource.RefreshToken()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DisconnectDrive(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := googleauth.LoadFromKeyring(id); !errors.Is(err, googleauth.ErrNotSaved) {
+		t.Fatalf("token still in the keyring: %v", err)
+	}
+	if st := a.DriveStatus(); st.Connected || st.Active || a.Config().Remote.IsDrive() {
+		t.Fatalf("still connected: %+v", st)
+	}
+	if _, err := b.DriveFolders(ctx); err != nil {
+		t.Fatalf("disconnecting one computer signed out the other: %v", err)
+	}
+
+	setUp(a)
+	if err := b.DisconnectDrive(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if b.secrets.DriveRefreshToken != "" {
+		t.Fatal("token still in secrets.json")
+	}
+	if _, err := a.DriveFolders(ctx); !errors.Is(err, googleauth.ErrReconnect) {
+		t.Fatalf("other computer after disconnecting everywhere: %v", err)
+	}
+}
+
+func TestStartingSignInAgainReplacesTheWaitingOne(t *testing.T) {
+	googletest.Start(t)
+	keyring.MockInit()
+	svc, _ := driveMachine(t)
+	waiting, first := make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := svc.ConnectDrive(context.Background(), func(string) { close(waiting) })
+		first <- err
+	}()
+	<-waiting
+	if _, err := svc.ConnectDrive(context.Background(), googletest.Browse); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first sign-in: %v", err)
+	}
+}
+
+func TestGeneratePassphrase(t *testing.T) {
+	a, b := GeneratePassphrase(), GeneratePassphrase()
+	if a == b || len(a) != 29 || len(a) < MinDrivePassphrase {
+		t.Fatalf("%q %q", a, b)
+	}
+}

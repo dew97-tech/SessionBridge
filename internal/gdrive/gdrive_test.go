@@ -392,6 +392,30 @@ func TestRetentionKeepsTheOnlyCopyOfAChat(t *testing.T) {
 	}
 }
 
+// Two computers with the same host name can back up different chats in the same minute.
+func TestSameNameFromAnotherComputerIsKept(t *testing.T) {
+	_, c, _ := setup(t)
+	now := time.Now()
+	for i, chat := range []string{"theirs", "mine"} {
+		if _, err := c.Upload(ctx, makeArchive(t, "same", now.Add(time.Duration(i)*time.Second), 100, chat), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := c.List(ctx, "")
+	if err != nil || len(l) != 2 || l[0].Name == l[1].Name || l[0].Manifest.Sessions[0].Key != "mine" || l[1].Manifest.Sessions[0].Key != "theirs" {
+		t.Fatalf("listed %+v %v", l, err)
+	}
+	for _, a := range l {
+		p, err := c.Download(ctx, a.Name, t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m, err := archive.ReadManifest(p); err != nil || m.Sessions[0].Key != a.Manifest.Sessions[0].Key {
+			t.Fatalf("%s opened the wrong backup", a.Name)
+		}
+	}
+}
+
 func TestFolders(t *testing.T) {
 	g, c, with := setup(t)
 	if _, err := c.CreateFolder(ctx, " work "); err == nil {

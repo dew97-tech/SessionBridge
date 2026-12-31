@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -175,7 +174,7 @@ func (s *Service) CompareConflict(ctx context.Context, key string) (*ChatCompari
 	if err != nil {
 		return nil, err
 	}
-	arch, err := c.Download(ctx, d.ArchiveName, filepath.Join(filepath.Dir(s.cfgPath), "remote-cache"), nil)
+	arch, err := c.Download(ctx, d.ArchiveName, s.remoteCacheDir(), nil)
 	if err != nil {
 		return nil, err
 	}

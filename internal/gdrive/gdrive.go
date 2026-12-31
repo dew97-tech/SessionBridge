@@ -77,10 +77,14 @@ var _ remote.Store = (*Client)(nil)
 
 // New returns a client that signs its requests with tokens.
 func New(tokens Tokens, opt Options) *Client {
+	return &Client{tokens: tokens, http: httpClient, opt: opt}
+}
+
+var httpClient = func() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.ResponseHeaderTimeout = 2 * time.Minute
-	return &Client{tokens: tokens, http: &http.Client{Transport: t}, opt: opt}
-}
+	return &http.Client{Transport: t}
+}()
 
 // Account is the signed-in Google user and their storage.
 type Account struct {
@@ -490,7 +494,7 @@ func (c *Client) Upload(ctx context.Context, localArchivePath string, prog progr
 		_ = c.trash(tidy, ids...)
 		return "", err
 	}
-	c.tidy(ctx, name, set)
+	c.tidy(ctx, name, set, m.CreatedUTC)
 	return c.where(name + remote.EncryptedExt), nil
 }
 
@@ -506,7 +510,7 @@ func inMemory(b []byte) source {
 // tidy runs after an upload: it retires the previous version of the same archive, what is left of
 // uploads that never finished, and old backups beyond KeepLast. The new backup is safe already, so
 // problems here wait for the next time.
-func (c *Client) tidy(ctx context.Context, name, set string) {
+func (c *Client) tidy(ctx context.Context, name, set string, created time.Time) {
 	all, err := c.backups(ctx, c.opt.CacheDir)
 	if err != nil {
 		return
@@ -515,7 +519,8 @@ func (c *Client) tidy(ctx context.Context, name, set string) {
 	bySet := map[string]backup{}
 	for _, b := range all {
 		s := b.archive.Properties[propSet]
-		replaced := s != set && b.index != nil && b.index.Name == name
+		// The name alone is not enough: two computers called the same may back up in the same minute.
+		replaced := s != set && b.index != nil && b.index.Name == name && b.index.Manifest.CreatedUTC.Equal(created)
 		unfinished := b.indexFile == nil && time.Since(b.archive.Created) > unfinishedAfter
 		if replaced || unfinished {
 			_ = c.remove(ctx, b)

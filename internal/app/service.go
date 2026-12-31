@@ -20,6 +20,7 @@ import (
 	"sessionbridge/internal/backup"
 	"sessionbridge/internal/catalog"
 	"sessionbridge/internal/config"
+	"sessionbridge/internal/googleauth"
 	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/proc"
 	"sessionbridge/internal/profile"
@@ -172,6 +173,10 @@ type Service struct {
 	remoteCache    []remote.RemoteArchive
 	remoteCacheAt  time.Time
 	remoteCacheKey string
+	driveMu        sync.Mutex
+	driveSource    *googleauth.Source // the signed-in Google account, once used
+	driveAccount   string             // the account driveSource belongs to
+	driveWaiting   context.CancelFunc // ends the sign-in that waits for the browser
 }
 
 // InvalidateRemoteCache clears the cached remote archive listing.
@@ -996,7 +1001,14 @@ func (s *Service) RunPreset(ctx context.Context, name string, prog progress.Func
 
 // remoteClient returns the configured place for backups.
 func (s *Service) remoteClient() (remote.Store, error) {
+	if r := s.Config().Remote; r.IsDrive() {
+		return s.driveStore(r)
+	}
 	return s.sftpClient()
+}
+
+func (s *Service) remoteCacheDir() string {
+	return filepath.Join(filepath.Dir(s.cfgPath), "remote-cache")
 }
 
 func (s *Service) sftpClient() (*remote.Client, error) {
@@ -1021,7 +1033,7 @@ func (s *Service) RemoteList(ctx context.Context) ([]remote.RemoteArchive, error
 	if err != nil {
 		return nil, err
 	}
-	cacheDir := filepath.Join(filepath.Dir(s.cfgPath), "remote-cache")
+	cacheDir := s.remoteCacheDir()
 	rem, err := c.List(ctx, cacheDir)
 	if err == nil {
 		key := s.remoteCacheID()
@@ -1070,7 +1082,7 @@ func (s *Service) RemoteDownload(ctx context.Context, remoteName string, allowPl
 	if s.Config().Remote.Encrypts() && !allowPlain && !strings.HasSuffix(remoteName, remote.EncryptedExt) {
 		return "", remote.ErrPlainArchive
 	}
-	cacheDir := filepath.Join(filepath.Dir(s.cfgPath), "remote-cache")
+	cacheDir := s.remoteCacheDir()
 	start := time.Now()
 	localPath, err := c.Download(ctx, remoteName, cacheDir, prog)
 	status, errMsg := "ok", ""
