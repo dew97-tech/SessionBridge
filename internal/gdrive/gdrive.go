@@ -112,6 +112,9 @@ func (c *Client) Account(ctx context.Context) (*Account, error) {
 	if out.User.ID == "" {
 		return nil, errors.New("Google Drive did not say which account is signed in")
 	}
+	if out.User.Email == "" { // the user may hide it
+		out.User.Email = "your Google account"
+	}
 	return &Account{ID: out.User.ID, Email: out.User.Email, Used: out.Quota.Usage, Limit: out.Quota.Limit}, nil
 }
 

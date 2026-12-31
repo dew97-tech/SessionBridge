@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -267,7 +268,6 @@ func (c *Client) find(ctx context.Context, conditions ...string) ([]file, error)
 	q := url.Values{
 		"q":        {strings.Join(append(conditions, "trashed = false"), " and ")},
 		"fields":   {"nextPageToken,files(" + fileFields + ")"},
-		"orderBy":  {"createdTime"},
 		"pageSize": {"1000"},
 	}
 	var out []file
@@ -285,6 +285,8 @@ func (c *Client) find(ctx context.Context, conditions ...string) ([]file, error)
 			}
 		}
 		if page.Next == "" {
+			// Sorted here: Google advises against asking for this order on large collections.
+			sort.SliceStable(out, func(i, j int) bool { return out[i].Created.Before(out[j].Created) })
 			return out, nil
 		}
 		q.Set("pageToken", page.Next)

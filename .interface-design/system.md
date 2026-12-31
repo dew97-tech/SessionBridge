@@ -1,6 +1,6 @@
 # SessionBridge Desktop UI: design system
 
-Direction: **Crossing**. The app moves chats between two banks (this computer, your server). Calm stone surfaces; one colour of bridge paint.
+Direction: **Crossing**. The app moves chats between two banks (this computer, the backup storage: Google Drive or a server). Calm stone surfaces; one colour of bridge paint.
 
 - **Signature:** the crossing on Home (`.crossing`, `data-state`: checking, unset, offline, synced, moving). The same painted line returns in the restore steps, progress bars and empty states.
 - **Colour:** `--accent` is only for the crossing lines, the one primary action per view, and "on" controls. App names use a glyph and text, never their own colour. Danger is crimson, kept well away from the accent hue. Tokens use `light-dark()`; `html[data-theme]` is `system`, `light`, `dark` (Bridge), or a full theme: `daylight`, `editorial`, `slate`, `midnight`, `moss`. A theme sets the same roles, keeps text at 4.5:1 and control edges at 3:1 on every surface, and keeps status hues 30° or more from its accent. Add one in `THEMES` (`app.js`) and `app.css`, and to the browser test.

@@ -1,6 +1,7 @@
 # Google Drive backup: design
 
-Status: **proposed, not built**. Date: 2026-12-31.
+Status: **built and tested against a stand-in for Google, not yet against Google itself**. Date: 2026-12-31.
+The owner still has to create the Google client: see [google-cloud-setup.md](google-cloud-setup.md).
 
 Labels: **[V]** verified (source given). **[I]** inferred. **[U]** unknown, test it first.
 `developers.google.com` was not reachable during this work. Facts from Google pages come from search extracts of those pages, not from a full read.
@@ -51,10 +52,12 @@ flowchart LR
 | `internal/remote` | Add a `Store` interface: `TestConnection`, `List`, `Upload`, `Download`, `Delete`, `ReadPathMap`, `WritePathMap`. The SFTP `Client` already has these methods. |
 | `internal/gdrive` (new) | Drive REST client with `net/http`. It implements `Store` and adds folder calls. |
 | `internal/googleauth` (new) | Sign-in, token refresh, revoke, keyring. Uses `golang.org/x/oauth2`, which has PKCE S256 helpers. |
+| `internal/googletest` (new) | A stand-in for Google sign-in and Drive, for tests. |
+| `internal/browser` (new) | Opens a page in the user's own browser. |
 | `internal/config` | `remote.protocol` accepts `gdrive`. Add `remote.drive` with `folder_id`, `folder_name`, `account_id`, `account_email`. Add `Remote.Configured()`. |
 | `internal/app` | `remoteClient()` returns a `Store`. Replace each `Remote.Host != ""` check with `Configured()`: `sync.go` (3), `service.go` (1). Add account and folder to `remoteCacheID()`. |
 | `cmd/sessionbridge` | `doctor` uses `Configured()`. Add the `drive` commands. |
-| `internal/gui` | Drive endpoints, setup step, folder browser. `app.js` also tests `remote.host` in several places. |
+| `internal/gui` | Drive endpoints and `static/drive.js`: setup, folder choice, sign-in repair. The page "Your server" becomes "Backup storage". |
 | `internal/gui/launcher.go` | Do not use `cmd /c start` for the sign-in link. `cmd` reads `&` as a command separator, and an OAuth link contains many. Call `ShellExecute` instead. [I] |
 
 `List`, `Download` and `Delete` use names today. Drive permits two files with one name, so the Drive client must map each name to a file ID.
@@ -62,7 +65,7 @@ flowchart LR
 ### Commands and endpoints
 
 ```
-sessionbridge drive connect | status | folders | mkdir NAME | use FOLDER | disconnect [--everywhere]
+sessionbridge drive connect | status | folders | mkdir NAME | use FOLDER | passphrase [--generate] | disconnect [--everywhere]
 ```
 
 `POST /api/drive/connect`, `GET /api/drive/status`, `GET|POST /api/drive/folders`, `POST /api/drive/use`, `POST /api/drive/disconnect`. All use the present `X-SB-Token` check. No endpoint returns a token.
@@ -121,7 +124,10 @@ Rules:
 - Never log the code, the tokens, or the full callback link.
 - Save the account ID. If the user reconnects with a different account, stop and ask. This prevents work chats in a personal Drive.
 
-After sign-in, the user sets the backup passphrase. The app offers a generated one and tells the user to store it. **Nobody can recover it.**
+After sign-in, the user selects a folder and sets the backup passphrase.
+
+- On a first computer, the app offers a generated passphrase and tells the user to store it. **Nobody can recover it.**
+- On a further computer, the app asks for the passphrase that the user already has. It saves the passphrase only if it opens at least one backup in the folder.
 
 ## 5. Drive layout
 
@@ -157,7 +163,8 @@ A folder selected in Google Picker gives access to the folder, not to the files 
 6. Upload the archive with a resumable upload in 8 MiB parts. Parts must be a multiple of 256 KB. [V: Drive upload guide]
 7. Compare Drive's `sha256Checksum` with the local hash of the encrypted file.
 8. Upload the index last. **A backup without an index is incomplete.** The app hides it and moves it to the trash after 24 hours.
-9. Apply retention with the present `prunable` rule. Move old backups to the Drive trash. Do not delete them permanently.
+9. Move the previous version of the same archive to the trash. The app compares the content, not only the name: two computers with one host name can make different backups in the same minute.
+10. Apply retention with the present `prunable` rule. Move old backups to the Drive trash. Do not delete them permanently.
 
 If the connection stops, ask Google how many bytes it has, then continue. If the app closes, start that upload again. The upload link is a secret, so the app does not save it to disk.
 
@@ -235,31 +242,32 @@ There is no server deployment. The present GitHub release workflow stays the del
 
 | Phase | Content | Done when |
 |---|---|---|
-| 0. Test Google's behavior | Small throwaway program | The four tests below have answers |
-| 1. Prepare | `Store` interface, `Configured()`, encrypted path map | All present tests pass, SFTP works as before |
-| 2. Connect | Sign-in, keyring, disconnect | Wrong `state`, missing scope, time-out and wrong account each fail safely |
-| 3. Folders and backup | Create, list, select, upload, retention | A stopped upload continues, and a retry makes no duplicate |
-| 4. Restore and sync | Folder restore, sync, error table | Windows to Drive to Linux works for one real chat of each app |
-| 5. Launch | GUI, updater provenance check, brand verification, docs | Security review has no open high finding |
+| 0. Test Google's behavior | `TestRealGoogle` (build tag `google`) | **Open.** The tests below have answers |
+| 1. Prepare (done) | `Store` interface, `Configured()`, encrypted path map | All present tests pass, SFTP works as before |
+| 2. Connect (done) | Sign-in, keyring, disconnect | Wrong `state`, missing scope, time-out and wrong account each fail safely |
+| 3. Folders and backup (done) | Create, list, select, upload, retention | A stopped upload continues, and a retry makes no duplicate |
+| 4. Restore and sync (built) | Folder restore, sync, error table | **Open:** Windows to Drive to Linux works for one real chat of each app |
+| 5. Launch | GUI and docs (done), updater provenance check, brand verification | **Open:** security review has no open high finding |
 
-Tests use a local fake Drive server, like `internal/sftptest`. CI never uses a real Google account.
+Tests use a local fake Drive server, `internal/googletest`. CI never uses a real Google account.
 
 ### Phase 0 tests
 
 1. Sign in on two computers with one client ID and one account. Can computer B list the files from computer A? The whole design depends on "yes". [I: expected]
 2. Does a Google Workspace account permit the app? Administrators can block it. [U]
 3. Does the keyring work from the systemd user timer on Omarchy? [U]
-4. Can the app read `about.get` storage values with only `drive.file`? The API lists this scope as permitted. [V: discovery document 20261215] Confirm the values.
+4. Can the app make a folder with an ID that it got from `files.generateIds`? [I: expected]
+5. Can the app read `about.get` storage values with only `drive.file`? The API lists this scope as permitted. [V: discovery document 20261215] Confirm the values.
 
-## 12. Existing problem to fix first
+## 12. A problem that existed before (fixed)
 
-`WritePathMap` (`internal/remote/sftp.go`) uploads `shared-pathmap.json` as plain text, also when encryption is on.
+`WritePathMap` (`internal/remote/sftp.go`) uploaded `shared-pathmap.json` as plain text, also when encryption was on.
 
 - Input: `encrypt: true`, pair `D:\Work` and `/home/me/work`.
 - Result on the server: readable JSON with both paths.
 - Expected: encrypted content. The README says that paths are unreadable on the server.
 
-Fix it in phase 1. Continue to read old plain files, then write them back encrypted.
+It is encrypted now. The app still reads old plain files and writes them back encrypted.
 
 ## Sources
 

@@ -17,6 +17,8 @@ Installed copy (what the launcher and auto-sync run): `go run ./cmd/sessionbridg
 
 Browser test of the main flows and an accessibility scan (needs Node with Playwright; the scan needs axe-core): `go test -tags browser -run TestBrowser ./internal/gui`. CI runs it in `.github/workflows/test.yml`.
 
+Google Drive tests run against `internal/googletest`. `TestRealGoogle` (build tag `google`) checks Google itself and needs a person: see `docs/google-cloud-setup.md`.
+
 Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windows.
 
 ## Do not change
@@ -41,7 +43,15 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 - **Rollback (`internal/restore/rollback.go`):** `restore-<ts>.journal.json` tracks moves, newly added files, and `db_snapshots` for `sessionbridge rollback`.
 - Running apps are checked before planning (`Preflight`) and again right before the swap.
 - **Secrets (`secrets.json`, `0600`):** holds `remote_password`, `remote_key_passphrase`, and `archive_passphrase` for HostTier VPC SFTP sync (`internal/remote`). Never archived and never returned in plaintext over the GUI API.
-- **Server encryption (`internal/remote`):** with `remote.encrypt` on, the archive and its `.manifest.json` are both encrypted (same file names, so old plain sidecars still read). `ErrPlainArchive` blocks plain archives unless the caller allows them; sync skips them and re-uploads local chats encrypted.
+- **Storage:** `internal/app` talks to `remote.Store` only: `remote.Client` (SFTP) or `gdrive.Client`. Ask `RemoteConfig.Configured()`, `Encrypts()` and `Place()`, never `Host != ""`.
+- **Google Drive (`internal/gdrive`, `internal/googleauth`, design in `docs/google-drive-design.md`):**
+  - Only the `drive.file` scope. One OAuth client ID forever: another one cannot see existing backups. Never commit the client.
+  - Always encrypted, passphrase of at least 12 characters. Nothing readable goes into file names or `appProperties`.
+  - The encrypted index pins the archive's hash and goes up last. No index means unfinished: hidden, and trashed after 24 hours.
+  - Files are created with IDs chosen beforehand, so a repeated request cannot make a duplicate. Removing means the Drive trash, never a permanent delete.
+  - The refresh token lives in the keyring, or in `secrets.json` where there is none. Access tokens stay in memory. Neither goes into logs, history, job events or API answers.
+  - A different Google account is refused until the user disconnects. Revoking signs out all of the user's computers, so only "Everywhere" does it.
+- **Server encryption (`internal/remote`):** with `remote.encrypt` on, the archive and its `.manifest.json` are both encrypted (same file names, so old plain sidecars still read), and so is `shared-pathmap.json`. `ErrPlainArchive` blocks plain archives unless the caller allows them; sync skips them and re-uploads local chats encrypted.
 - **Host keys:** a server known under any key type must present a recorded key; `known_hosts` read errors stop the connection.
 - **GUI launch:** the browser gets a one-time `?launch=` link. The lasting token goes only into the cookie and page, never on a command line (`--no-open` prints it for automation).
 - Path rewriting (`internal/pathmap`):
@@ -66,6 +76,7 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 
 ## Open / unverified
 
+- Google Drive has not run against Google itself yet; the owner still has to create the Google client.
 - Nothing has run on Omarchy yet: Linux paths, process detection, the TUI in a real Omarchy terminal. Run `phase0/PHASE0.md` Q1–Q3, Q5 there.
 - Whether Antigravity on Linux opens a `.db`/`.pb` conversation copied from Windows (Q2/Q3) decides whether cross-OS Antigravity restore really works.
 - No live restore of Claude Desktop or Claude Code has been run. Claude Desktop hosted the dev session, so it could not be closed.

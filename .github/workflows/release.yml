@@ -31,11 +31,16 @@ jobs:
       - name: Test
         run: go test ./...
       - name: Build
+        env: # the app's Google client; Drive is switched off in the build when these are not set
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
         run: |
+          auth=sessionbridge/internal/googleauth
+          ldflags="-s -w -X $auth.clientID=$GOOGLE_CLIENT_ID -X $auth.clientSecret=$GOOGLE_CLIENT_SECRET"
           mkdir -p out
           for t in linux/amd64 linux/arm64 windows/amd64; do
             os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=.exe
-            GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "out/sessionbridge-$os-$arch$ext" ./cmd/sessionbridge
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$ldflags" -o "out/sessionbridge-$os-$arch$ext" ./cmd/sessionbridge
           done
           cd out && sha256sum sessionbridge-* > checksums.txt
       - name: Sign build provenance
