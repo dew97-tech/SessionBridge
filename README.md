@@ -142,7 +142,7 @@ GOOS=windows go build -trimpath -ldflags "-s -w" -o dist/sessionbridge.exe ./cmd
 | `internal/catalog`, `internal/profile` | Session discovery and per-app folder rules |
 | `internal/archive`, `internal/sqlitesnap`, `internal/redact`, `internal/pathmap` | Archive format, SQLite snapshots, secret redaction, path rewriting |
 
-More: [Cross-OS migration runbook](docs/cross-os-migration-runbook.md) · contributor notes in [`CLAUDE.md`](CLAUDE.md).
+More: [Cross-OS migration runbook](docs/cross-os-migration-runbook.md) · [Google Drive design (proposed)](docs/google-drive-design.md) · contributor notes in [`CLAUDE.md`](CLAUDE.md).
 
 ## Status
 
