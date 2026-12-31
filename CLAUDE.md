@@ -41,7 +41,7 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 - **Rollback (`internal/restore/rollback.go`):** `restore-<ts>.journal.json` tracks moves, newly added files, and `db_snapshots` for `sessionbridge rollback`. `db_snapshots.keys` lists the conversations the restore changed; undo puts back only those index entries, never the whole file. A finished undo renames the journal to `.undone`, so it runs once.
 - **Unreadable chats:** a chat whose conversation file cannot be staged is left out of the archive and reported (`BackupSummary.Unreadable`). `SessionEntry.HasChat` makes sync and retention ignore entries without a conversation, which older versions wrote.
 - **Partial sync failures:** `RunSync` goes on past a failed archive and counts `failed_sessions`; it returns an error only when nothing was synced. A Claude Code chat restores without its Claude Desktop entry when that app is not on this computer.
-- **`state.json`:** change it only through `Service.updateState` (`config.UpdateState`), which re-reads the file under `state.lock`. Other SessionBridge processes write it too.
+- **`state.json`:** change it only through `Service.updateState` (`config.UpdateState`), which re-reads the file under an operating-system lock on `state.lock` (never deleted). Other SessionBridge processes write it too.
 - **Shared folder mapping:** `config.json` `pathmap_base` holds both sides as of the last sync, so `mergeSharedPathMap` can carry edits and removals. Without a base for that server it only adds.
 - **Project memory** keys contain the project folder name; `localKey` translates them between systems when comparing with the server.
 - Running apps are checked before planning (`Preflight`) and again right before the swap.

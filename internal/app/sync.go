@@ -60,15 +60,24 @@ func (d SyncSessionDiff) archiveKey() string {
 
 // localKey is the key a server entry has on this computer. Project memory is named after its
 // project folder, which differs between Windows and Linux; other chats have an id of their own.
-func localKey(se archive.SessionEntry, sourceOS string, pm pathmap.Map) string {
-	if se.Format != "memory" || sourceOS == runtime.GOOS {
+func localKey(se archive.SessionEntry, sourceOS, goos string, pm pathmap.Map, locals []catalog.Session) string {
+	if se.Format != "memory" {
 		return se.Key
 	}
-	target, ok := restore.DefaultTarget(se, sourceOS, pm)
-	if !ok {
-		return se.Key
+	key := se.Key
+	if sourceOS != goos {
+		if target, ok := pm.Path(se.ProjectPath, goos); ok {
+			key = se.Profile + ":memory:" + pathmap.ProjectDir(target)
+		}
 	}
-	return se.Profile + ":memory:" + pathmap.ProjectDir(target)
+	if goos == "windows" { // C--w-app and c--w-app are the same folder there
+		for _, l := range locals {
+			if strings.EqualFold(l.Key, key) {
+				return l.Key
+			}
+		}
+	}
+	return key
 }
 
 // SyncStatus summarizes how local conversations compare against archives stored on your server.
@@ -358,6 +367,11 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		st.LatestBackupAt = &t
 	}
 
+	locals, err := s.ScanSessions(nil)
+	if err != nil {
+		st.Error = err.Error()
+		return st, err
+	}
 	latestRemote := map[string]remoteLatest{}
 	latestUnencrypted := map[string]remoteLatest{}
 	for _, ra := range rems {
@@ -378,7 +392,7 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 			if !se.HasChat() {
 				continue // listed by an older version that could not read it
 			}
-			key := localKey(se, ra.Manifest.OS, cfg.PathMap)
+			key := localKey(se, ra.Manifest.OS, runtime.GOOS, cfg.PathMap, locals)
 			prev, ok := latest[key]
 			if !ok || se.Updated.After(prev.entry.Updated) {
 				latest[key] = remoteLatest{
@@ -391,11 +405,6 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		}
 	}
 
-	locals, err := s.ScanSessions(nil)
-	if err != nil {
-		st.Error = err.Error()
-		return st, err
-	}
 	var realLocals []catalog.Session
 	for _, l := range locals {
 		if l.NoiseReason != "" {

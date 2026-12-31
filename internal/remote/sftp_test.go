@@ -357,6 +357,33 @@ func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
 	}
 }
 
+// A chat an older version failed to read never covers another copy; what was saved of it stays
+// until a complete copy exists.
+func TestPrunableIgnoresUnreadChats(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	item := func(name string, age int, files ...string) retainItem {
+		at := t0.Add(-time.Duration(age) * time.Hour)
+		return retainItem{Name: name, Time: at, Manifest: &archive.Manifest{Sessions: []archive.SessionEntry{
+			{Key: "antigravity:c", ID: "c", Format: "db", Updated: at, Files: files}}}}
+	}
+	chat, notes := "antigravity/data/conversations/c.db", "antigravity/data/brain/c/task.md"
+	for _, tc := range []struct {
+		name  string
+		archs []retainItem
+		want  string
+	}{
+		{"empty entry covers nothing", []retainItem{item("empty", 0), item("good", 1, chat)}, ""},
+		{"empty entry is worthless", []retainItem{item("good", 0, chat), item("empty", 1)}, "empty"},
+		{"notes alone cover nothing", []retainItem{item("notes", 0, notes), item("good", 1, chat)}, ""},
+		{"only copy of the notes stays", []retainItem{item("empty", 0), item("notes", 1, notes)}, ""},
+		{"complete copy replaces the notes", []retainItem{item("good", 0, chat, notes), item("notes", 1, notes)}, "notes"},
+	} {
+		if got := strings.Join(prunable(tc.archs, 1), ","); got != tc.want {
+			t.Errorf("%s: deleted %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestHostKeyRejectsOtherKeyTypes(t *testing.T) {
 	rk, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

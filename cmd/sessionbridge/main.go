@@ -209,6 +209,9 @@ func run(args []string) error {
 			fmt.Printf(", uploaded to %s", sum.RemoteUploaded)
 		}
 		fmt.Println(")")
+		for _, k := range sum.Unreadable {
+			fmt.Printf("  WARN: %s could not be read and is not in this backup\n", k)
+		}
 		return nil
 	case "list":
 		return list(svc, cfg)

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"sessionbridge/internal/archive"
+	"sessionbridge/internal/catalog"
 	"sessionbridge/internal/config"
 	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/sftptest"
@@ -506,6 +508,50 @@ func TestProjectMemorySettlesAcrossSystems(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(mem); string(got) != "newer note" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// A silent server is not a wrong password.
+func TestSilentServerMessage(t *testing.T) {
+	a, _ := twoMachines(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c := a.svc.Config()
+	c.Remote.Port = ln.Addr().(*net.TCPAddr).Port
+	if err := a.svc.SaveConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 200*time.Millisecond)
+	defer cancel()
+	_, err = a.use().RemoteTest(ctx)
+	if got := FriendlyError(err).Summary; got != "Your server did not answer in time." {
+		t.Fatalf("got %q for %v", got, err)
+	}
+}
+
+func TestLocalKeyOfProjectMemory(t *testing.T) {
+	pm := pathmap.Map{{Windows: `c:\w`, Linux: "/w"}}
+	mem := func(dir, project string) archive.SessionEntry {
+		return archive.SessionEntry{Key: "claude-code:memory:" + dir, Profile: "claude-code", Format: "memory", ProjectPath: project}
+	}
+	locals := []catalog.Session{{Key: "claude-code:memory:C--w-app"}}
+	for _, tc := range []struct {
+		se         archive.SessionEntry
+		from, here string
+		want       string
+	}{
+		{mem("C--w-app", `C:\w\app`), "windows", "linux", "claude-code:memory:-w-app"},
+		{mem("-w-app", "/w/app"), "linux", "windows", "claude-code:memory:C--w-app"}, // folder case differs from the mapping
+		{mem("-w-app", "/w/app"), "linux", "linux", "claude-code:memory:-w-app"},
+		{mem("-x-app", "/x/app"), "linux", "windows", "claude-code:memory:-x-app"}, // no matching folder
+		{archive.SessionEntry{Key: "claude-code:id", Profile: "claude-code", Format: "jsonl", ProjectPath: "/w/app"}, "linux", "windows", "claude-code:id"},
+	} {
+		if got := localKey(tc.se, tc.from, tc.here, pm, locals); got != tc.want {
+			t.Errorf("%s from %s on %s: got %s, want %s", tc.se.Key, tc.from, tc.here, got, tc.want)
+		}
 	}
 }
 

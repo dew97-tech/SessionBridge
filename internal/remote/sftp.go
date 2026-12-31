@@ -658,7 +658,7 @@ func prunable(archs []retainItem, keep int) []string {
 		}
 		covered := i >= keep
 		for _, se := range a.Manifest.Sessions {
-			if b, ok := best[se.Key]; covered && se.HasChat() && (!ok || b.Before(se.Updated)) {
+			if b, ok := best[se.Key]; covered && len(se.Files) > 0 && (!ok || b.Before(se.Updated)) {
 				covered = false
 			}
 		}

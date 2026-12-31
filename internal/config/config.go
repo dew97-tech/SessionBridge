@@ -346,7 +346,7 @@ func UpdateState(path string, cur State, change func(*State)) (State, error) {
 		change(&cur)
 		return cur, nil
 	}
-	defer lockState(path).Release()
+	defer lockState(path)()
 	st, err := LoadState(path)
 	if err != nil {
 		st = cur
@@ -357,24 +357,28 @@ func UpdateState(path string, cur State, change func(*State)) (State, error) {
 
 // ReloadState reads state.json without crossing another process's update.
 func ReloadState(path string) (State, error) {
-	defer lockState(path).Release()
+	defer lockState(path)()
 	return LoadState(path)
 }
 
-// lockState waits briefly for state.json. An update takes milliseconds, so rather than fail the
-// caller it goes on without the lock when that does not work out.
-func lockState(path string) *Lock {
+// lockState waits briefly for other SessionBridge processes and returns the unlock. The operating
+// system holds the lock, so it ends with the process. An update takes milliseconds, so rather than
+// fail the caller it goes on without the lock when that does not work out.
+func lockState(path string) func() {
 	if path == "" {
-		return nil
+		return func() {}
 	}
-	for end := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if l, err := acquire(filepath.Join(filepath.Dir(path), "state.lock")); err == nil {
-			return l
-		}
-		if time.Now().After(end) {
-			return nil
-		}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return func() {}
 	}
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(path), "state.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	for end := time.Now().Add(3 * time.Second); !tryLockFile(f) && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	return func() { _ = f.Close() } // closing releases it; the file stays
 }
 
 // AddRecent pushes p to the front of a capped list (max 10) without duplicates.
@@ -481,13 +485,10 @@ func AcquireLock(dir string) (*Lock, error) {
 	if dir == "" {
 		dir = Dir()
 	}
-	return acquire(filepath.Join(dir, "sessionbridge.lock"))
-}
-
-func acquire(p string) (*Lock, error) {
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	p := filepath.Join(dir, "sessionbridge.lock")
 	for attempt := 0; attempt < 2; attempt++ {
 		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
@@ -526,10 +527,10 @@ func isLockAlive(p string) bool {
 	if err != nil {
 		return true
 	}
-	if len(b) == 0 && time.Since(st.ModTime()) < 5*time.Second {
-		return true // just created; its owner is about to write the pid
-	}
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) == 0 {
+		return false
+	}
 	pid, err := strconv.Atoi(strings.TrimSpace(lines[0]))
 	if err != nil || pid <= 0 {
 		return false

@@ -208,7 +208,7 @@ func New(cfgPath string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := config.LoadState(config.StatePath(cfgPath))
+	st, err := config.ReloadState(config.StatePath(cfgPath))
 	if err != nil {
 		return nil, err
 	}
