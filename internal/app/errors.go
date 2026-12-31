@@ -78,6 +78,12 @@ func FriendlyError(err error) FriendlyErr {
 			Hint:    "Open Backup storage and connect Google Drive again. Your backups are still there.",
 			Detail:  raw,
 		}
+	case strings.Contains(low, "the system keyring could not be read"):
+		return FriendlyErr{
+			Summary: "SessionBridge can’t open the system keyring.",
+			Hint:    "The Google sign-in is kept there. Unlock the keyring and try again, or connect Google Drive again.",
+			Detail:  raw,
+		}
 	case strings.Contains(low, "this build has no google client"):
 		return FriendlyErr{
 			Summary: "This copy of SessionBridge can’t sign in to Google yet.",

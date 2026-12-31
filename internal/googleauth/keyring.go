@@ -2,6 +2,7 @@ package googleauth
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -14,8 +15,11 @@ const keyringWait = time.Minute
 
 var (
 	// ErrNotSaved means the keyring works but holds no sign-in for this account.
-	ErrNotSaved       = errors.New("no saved Google sign-in on this computer")
-	errKeyringNoReply = errors.New("the system keyring did not answer: unlock it and try again")
+	ErrNotSaved = errors.New("no saved Google sign-in on this computer")
+	// ErrKeyring means the keyring could not be read: it is locked, or its service does not run.
+	ErrKeyring = errors.New("the system keyring could not be read")
+
+	errKeyringNoReply = errors.New("it did not answer")
 )
 
 func withinWait[T any](fn func() (T, error)) (T, error) {
@@ -45,13 +49,17 @@ func SaveToKeyring(accountID, refreshToken string) error {
 	return err
 }
 
-// LoadFromKeyring returns ErrNotSaved when the keyring has no token for the account.
+// LoadFromKeyring returns ErrNotSaved when the keyring has no token for the account, and ErrKeyring
+// when it cannot tell.
 func LoadFromKeyring(accountID string) (string, error) {
 	tok, err := withinWait(func() (string, error) { return keyring.Get(keyringService, accountID) })
 	if errors.Is(err, keyring.ErrNotFound) {
 		return "", ErrNotSaved
 	}
-	return tok, err
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrKeyring, err)
+	}
+	return tok, nil
 }
 
 // DeleteFromKeyring forgets the token; having none is not an error.

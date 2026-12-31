@@ -70,6 +70,7 @@ func TestFriendlyGoogleErrors(t *testing.T) {
 		`reach Google Drive at www.googleapis.com: dial tcp: lookup failed`:                "Can’t reach Google Drive",
 		`Google Drive is full: this backup needs 5.0 MB, 1.0 MB are free`:                  "full",
 		`the Google Drive backup folder was deleted or moved to the trash`:                 "gone",
+		`read the Google sign-in: the system keyring could not be read: it did not answer`: "system keyring",
 		`Google sign-in was cancelled`:                                                     "not connected",
 		`Google no longer accepts the saved sign-in: connect Google Drive again`:           "sign in again",
 		`this build has no Google client: put google-client.json in the ... config folder`: "can’t sign in to Google yet",

@@ -104,7 +104,7 @@ func (s *Service) ConnectDrive(ctx context.Context, show func(page string)) (*Dr
 	s.driveMu.Lock()
 	s.driveSource, s.driveAccount = src, acc.ID
 	s.driveMu.Unlock()
-	s.setDriveNotified(false)
+	s.setDriveReported("")
 	st := s.DriveStatus()
 	return &st, nil
 }
@@ -142,7 +142,7 @@ func (s *Service) driveToken(accountID string) (string, error) {
 		return "", googleauth.ErrReconnect
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the Google sign-in from the system keyring: %w", err)
+		return "", fmt.Errorf("read the Google sign-in: %w", err)
 	}
 	return tok, nil
 }
@@ -328,21 +328,39 @@ func (s *Service) StatusTimeout() time.Duration {
 	return 25 * time.Second
 }
 
-func (s *Service) setDriveNotified(v bool) {
+func (s *Service) setDriveReported(problem string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.DriveSignInReported != v {
-		s.state.DriveSignInReported = v
+	if s.state.DriveReported != problem {
+		s.state.DriveReported = problem
 		_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
 	}
 }
 
-// ReportDriveSignIn tells whether err means the user must connect Google Drive again and has not been
-// told yet. Automatic sync runs every half hour and should not repeat itself.
-func (s *Service) ReportDriveSignIn(err error) bool {
-	if !errors.Is(err, googleauth.ErrReconnect) || s.State().DriveSignInReported {
-		return false
+// Notice is a short message for a desktop notification.
+type Notice struct{ Title, Body string }
+
+// DriveNotice decides what automatic sync tells the user about its result err: only problems the user
+// has to solve, and each of them once, not every half hour. A run without an error starts over.
+func (s *Service) DriveNotice(err error) *Notice {
+	var problem string
+	var n Notice
+	switch {
+	case err == nil:
+		s.setDriveReported("")
+		return nil
+	case errors.Is(err, googleauth.ErrReconnect):
+		problem = "sign-in"
+		n = Notice{"Google Drive needs you to sign in again", "Automatic sync is paused. Open SessionBridge and connect Google Drive again."}
+	case errors.Is(err, googleauth.ErrKeyring):
+		problem = "keyring"
+		n = Notice{"SessionBridge can’t open the system keyring", "Automatic sync is paused, because the Google sign-in is kept there. Unlock the keyring to go on."}
+	default:
+		return nil
 	}
-	s.setDriveNotified(true)
-	return true
+	if s.State().DriveReported == problem {
+		return nil
+	}
+	s.setDriveReported(problem)
+	return &n
 }

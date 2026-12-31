@@ -192,7 +192,7 @@ Sync uses the same `Store`, so its rules do not change. Read the Google clock fr
 | Drive full | Stop before upload. Show the space needed. Never remove backups to make space. |
 | Folder in trash or missing | Stop and ask. Do not silently make a new one. |
 | Wrong passphrase | Show the backup as locked, as today. |
-| Keyring locked in automatic sync | Skip the run and show a notice. |
+| Keyring locked in automatic sync | Skip the run. Show one notice, and a new one only after a run without an error. |
 
 ## 9. Security
 

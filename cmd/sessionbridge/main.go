@@ -527,8 +527,8 @@ func runSync(svc *app.Service, apply, pushOnly, pullOnly, confirm, asJSON bool) 
 
 	if apply && confirm {
 		ok, err := confirmSync(ctx, svc, pull, push)
-		if svc.ReportDriveSignIn(err) {
-			_ = gui.Notify("Google Drive needs you to sign in again", "Automatic sync is paused. Open SessionBridge and connect Google Drive again.")
+		if n := svc.DriveNotice(err); n != nil {
+			_ = gui.Notify(n.Title, n.Body)
 		}
 		if err != nil || !ok {
 			return err

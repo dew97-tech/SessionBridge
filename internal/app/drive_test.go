@@ -135,13 +135,13 @@ func TestDriveSyncBetweenTwoComputers(t *testing.T) {
 	if !errors.Is(err, googleauth.ErrReconnect) || FriendlyError(err).Summary != "Google Drive needs you to sign in again." {
 		t.Fatalf("signed out: %v", err)
 	}
-	if !a.ReportDriveSignIn(err) || a.ReportDriveSignIn(err) || a.ReportDriveSignIn(errors.New("offline")) {
+	if a.DriveNotice(errors.New("offline")) != nil || a.DriveNotice(err) == nil || a.DriveNotice(err) != nil {
 		t.Fatal("the sign-in notice must be shown exactly once")
 	}
 	if _, err := a.ConnectDrive(ctx, googletest.Browse); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := a.SyncStatus(ctx); err != nil || !st.InSync || a.State().DriveSignInReported {
+	if st, err := a.SyncStatus(ctx); err != nil || !st.InSync || a.State().DriveReported != "" {
 		t.Fatalf("after signing in again: %+v %v", st, err)
 	}
 }
@@ -266,6 +266,63 @@ func TestDriveDisconnect(t *testing.T) {
 	}
 	if _, err := a.DriveFolders(ctx); !errors.Is(err, googleauth.ErrReconnect) {
 		t.Fatalf("other computer after disconnecting everywhere: %v", err)
+	}
+}
+
+func TestLockedKeyringIsReportedOnce(t *testing.T) {
+	googletest.Start(t)
+	keyring.MockInit()
+	ctx := context.Background()
+	svc, _ := driveMachine(t)
+	connectDrive(t, svc, drivePass)
+	f, err := svc.CreateDriveFolder(ctx, "Work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UseDriveFolder(ctx, f.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := googleauth.LoadFromKeyring(svc.Config().Remote.Drive.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every automatic run is a new process, which has to read the keyring again.
+	run := func() (*Notice, error) {
+		s, err := New(svc.ConfigPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.procsLister = svc.procsLister
+		_, err = s.RunSync(ctx, SyncRequest{DryRun: true}, nil)
+		return s.DriveNotice(err), err
+	}
+	lock := func() { keyring.MockInitWithError(errors.New("locked")) }
+	unlock := func() {
+		keyring.MockInit()
+		if err := googleauth.SaveToKeyring(svc.Config().Remote.Drive.AccountID, tok); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	lock()
+	n, err := run()
+	if n == nil || !strings.Contains(n.Title, "keyring") || !errors.Is(err, googleauth.ErrKeyring) || errors.Is(err, googleauth.ErrReconnect) {
+		t.Fatalf("first run with a locked keyring: %+v %v", n, err)
+	}
+	if n, err := run(); n != nil || err == nil {
+		t.Fatalf("told twice: %+v %v", n, err)
+	}
+	unlock()
+	if n, err := run(); n != nil || err != nil {
+		t.Fatalf("after unlocking: %+v %v", n, err)
+	}
+	lock()
+	if n, _ := run(); n == nil {
+		t.Fatal("locked again later, but not told")
+	}
+	keyring.MockInit() // now readable, but the sign-in is gone: a different problem
+	if n, _ := run(); n == nil || !strings.Contains(n.Title, "sign in again") {
+		t.Fatalf("a different problem was not told: %+v", n)
 	}
 }
 
