@@ -345,3 +345,42 @@ func TestAnnotateDeleteArchiveAndScopedSync(t *testing.T) {
 		t.Fatalf("expected VPS copy removed, still found %+v", remAfter)
 	}
 }
+
+// Two computers with the same host name can back up as many chats in the same minute. Neither backup
+// may take the place of the other on the server.
+func TestSameHostNameKeepsBothServerBackups(t *testing.T) {
+	root := t.TempDir()
+	host, port := startTestSFTP(t, root, "u", "pw")
+	ctx := context.Background()
+	for _, chat := range []string{"first", "second"} {
+		svc, _ := driveMachine(t, chat)
+		cfg := svc.Config()
+		cfg.Remote = config.RemoteConfig{Enabled: true, Protocol: config.ProtocolSFTP, Host: host, Port: port, User: "u", Auth: "password", RemoteDir: filepath.ToSlash(filepath.Join(root, "s"))}
+		if err := svc.SaveConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		pw := "pw"
+		if err := svc.UpdateSecrets(&pw, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := svc.RunSync(ctx, SyncRequest{Push: true}, nil); err != nil || !res.Pushed {
+			t.Fatalf("%s: %+v %v", chat, res, err)
+		}
+		if chat == "first" {
+			continue
+		}
+		l, err := svc.RemoteList(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, a := range l {
+			for _, s := range a.Manifest.Sessions {
+				got[s.Key] = true
+			}
+		}
+		if len(l) != 2 || !got["claude-code:first"] || !got["claude-code:second"] {
+			t.Fatalf("the server holds %d backup(s) with %v", len(l), got)
+		}
+	}
+}

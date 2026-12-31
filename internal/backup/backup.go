@@ -5,6 +5,8 @@ package backup
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -203,10 +205,9 @@ func Run(o Options) (string, *archive.Manifest, error) {
 		indexSessions(o, procs, m)
 	}
 	m.Note = strings.TrimSpace(o.Label)
-	name := archiveName(now.Local(), host, runtime.GOOS, m)
-	out := filepath.Join(o.Dest, name+archive.Ext)
-	for i := 2; exists(out); i++ {
-		out = filepath.Join(o.Dest, fmt.Sprintf("%s-%d%s", name, i, archive.Ext))
+	var out string
+	for out == "" || exists(out) {
+		out = filepath.Join(o.Dest, archiveName(now.Local(), host, runtime.GOOS, newID(), m)+archive.Ext)
 	}
 	if err := archive.WriteWithProgress(out, stage, m, o.Progress); err != nil {
 		return "", nil, err
@@ -563,8 +564,10 @@ func countFiles(p profile.Profile, files []archive.FileEntry, counts map[string]
 }
 
 // archiveName reads at a glance and sorts by date:
-// 2026-12-18_14-30_omarchy-linux_12-chats[_before-reinstall]. Restore reads the manifest, never the name.
-func archiveName(local time.Time, host, goos string, m *archive.Manifest) string {
+// 2026-12-18_14-30_omarchy-linux_12-chats[_before-reinstall]_3fa9c1. Restore reads the manifest, never
+// the name. The random id keeps computers with the same host name from replacing each other's backups
+// in a shared folder, where an upload overwrites a file of the same name.
+func archiveName(local time.Time, host, goos, id string, m *archive.Manifest) string {
 	what := "full-profiles"
 	if m.Partial {
 		what = fmt.Sprintf("%d-chats", len(m.Sessions))
@@ -579,7 +582,13 @@ func archiveName(local time.Time, host, goos string, m *archive.Manifest) string
 		}
 		name += "_" + note
 	}
-	return name
+	return name + "_" + id
+}
+
+func newID() string {
+	var b [3]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 func sanitize(s string) string {
