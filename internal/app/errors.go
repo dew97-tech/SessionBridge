@@ -48,6 +48,12 @@ func FriendlyError(err error) FriendlyErr {
 			Hint:    "If you rebuilt the server, remove its line from the known_hosts file in the SessionBridge config folder. If not, someone may be imitating it.",
 			Detail:  raw,
 		}
+	case strings.Contains(low, "the server did not answer in time"):
+		return FriendlyErr{
+			Summary: "Your server did not answer in time.",
+			Hint:    "Check that it is running and that you are online, then try again.",
+			Detail:  raw,
+		}
 	case strings.Contains(low, "ssh handshake") || strings.Contains(low, "unable to authenticate") || strings.Contains(low, "bad credentials"):
 		return FriendlyErr{
 			Summary: "Your server refused the sign-in.",

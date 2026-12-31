@@ -102,7 +102,7 @@ Run `sessionbridge --help` for every flag.
 | `dest` | Local archive folder |
 | `on_conflict` | `smart` (default), `keep-newer`, `keep-richer`, `skip-existing`, `prefer-archive` |
 | `overrides` | Custom app folder, as `"<profile>.<root>"` |
-| `pathmap` | Matching folders between Windows and Linux, used for cross-OS restore |
+| `pathmap` | Matching folders between Windows and Linux, used for cross-OS restore. Sync shares them, including edits and removals. |
 | `remote.protocol` | `sftp` (default) or `gdrive`. The app and `sessionbridge drive use` set it. |
 | `remote.encrypt` | Encrypt uploads with the passphrase in `secrets.json`. While on, unencrypted server backups are skipped by sync and need `--allow-plain` or a confirmation to open. |
 | `remote.keep_last` | Server retention. An older archive is only removed when every chat in it has a newer copy elsewhere. |

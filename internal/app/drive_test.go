@@ -379,3 +379,71 @@ func TestDriveCleanReplacesTheStoredBackup(t *testing.T) {
 		t.Fatalf("after: %+v %v", after, err)
 	}
 }
+
+// The base of a folder-mapping sync belongs to the place it was read from. Moving from a server to
+// Google Drive must not make pairs that Drive never had look removed.
+func TestMovingToDriveKeepsFolderPairs(t *testing.T) {
+	googletest.Start(t)
+	keyring.MockInit()
+	ctx := context.Background()
+	root := t.TempDir()
+	host, port := startTestSFTP(t, root, "u", "pw")
+	work := pathmap.Pair{Windows: `C:\Work`, Linux: "/w"}
+	other := pathmap.Pair{Windows: `D:\Other`, Linux: "/other"}
+
+	b, useB := driveMachine(t) // already uses Drive, with a pair of its own
+	connectDrive(t, b, drivePass)
+	f, err := b.CreateDriveFolder(ctx, "Work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.UseDriveFolder(ctx, f.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg := b.Config()
+	cfg.PathMap = pathmap.Map{other}
+	if err := b.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SyncPathMap(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	a, useA := driveMachine(t)
+	pw, pass := "pw", drivePass
+	if err := a.UpdateSecrets(&pw, nil, &pass); err != nil {
+		t.Fatal(err)
+	}
+	cfg = a.Config()
+	cfg.PathMap = pathmap.Map{work}
+	cfg.Remote = config.RemoteConfig{Enabled: true, Protocol: config.ProtocolSFTP, Host: host, Port: port, User: "u", Auth: "password", RemoteDir: filepath.ToSlash(filepath.Join(root, "s"))}
+	if err := a.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SyncPathMap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	connectDrive(t, a, drivePass)
+	if _, err := a.UseDriveFolder(ctx, f.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.SyncPathMap(ctx)
+	if err != nil || len(res.Pairs) != 2 || len(a.Config().PathMap) != 2 {
+		t.Fatalf("after moving to Drive: %+v %v", res, err)
+	}
+
+	// From here on edits and removals travel through Drive as they do through a server.
+	cfg = a.Config()
+	cfg.PathMap = pathmap.Map{work}
+	if err := a.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SyncPathMap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	useB()
+	if res, err := b.SyncPathMap(ctx); err != nil || len(res.Pairs) != 1 || res.Pairs[0] != work {
+		t.Fatalf("removal did not travel: %+v %v", res, err)
+	}
+	useA()
+}

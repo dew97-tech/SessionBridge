@@ -34,6 +34,9 @@ const ToolVersion = "0.1.0-phase1"
 
 var secretRe = regexp.MustCompile(profile.SecretKeyRegex)
 
+// ErrUnreadable means none of the selected chats could be read.
+var ErrUnreadable = errors.New("none of the selected chats could be read, so nothing was backed up")
+
 const envSkipReason = "environment file: may hold passwords or keys"
 
 // Options control a backup run.
@@ -185,6 +188,14 @@ func Run(o Options) (string, *archive.Manifest, error) {
 			fmt.Fprintf(o.Log, "  skipped %s: %s\n", s.Path, s.Reason)
 		}
 	}
+	if len(m.Files) == 0 && len(o.Sessions) > 0 {
+		for _, pe := range m.Profiles {
+			for _, s := range pe.Skipped {
+				return "", nil, fmt.Errorf("%w: %s: %s", ErrUnreadable, s.Path, s.Reason)
+			}
+		}
+		return "", nil, ErrUnreadable
+	}
 	if len(m.Files) == 0 {
 		return "", nil, errors.New("nothing to back up: no profile data found")
 	}
@@ -217,7 +228,8 @@ func rootByID(p profile.Profile, id string) (profile.Root, bool) {
 	return profile.Root{}, false
 }
 
-// collectSessions stages only the files of the selected sessions (Manifest.Partial).
+// collectSessions stages only the files of the selected sessions (Manifest.Partial). A chat whose
+// conversation file cannot be read is left out, so nothing takes it for backed up.
 func collectSessions(o Options, procs []proc.Process, procsUnknown bool, versions map[string]string, stage string, m *archive.Manifest) error {
 	all, err := catalog.Scan(catalog.Options{Overrides: o.Overrides, Procs: procs})
 	if err != nil {
@@ -255,7 +267,9 @@ func collectSessions(o Options, procs []proc.Process, procsUnknown bool, version
 		}
 		progress.Emit(o.Progress, progress.Event{Stage: "Snapshotting", Index: si + 1, Total: len(o.Sessions), Label: s.Title})
 		se := entryFor(s)
-		entry(s.Profile).Counts["sessions"]++
+		own := entry(s.Profile)
+		var staged []archive.FileEntry
+		lost := false
 		for _, f := range s.Files {
 			p, _ := profile.Get(f.Profile)
 			r, ok := rootByID(p, f.Root)
@@ -266,6 +280,7 @@ func collectSessions(o Options, procs []proc.Process, procsUnknown bool, version
 			ap := f.ArchivePath()
 			if err := archive.SafeRel(ap); err != nil {
 				pe.Skipped = append(pe.Skipped, archive.Skipped{Path: f.Root + "/" + f.Rel, Reason: err.Error()})
+				lost = lost || f.Abs == s.PrimaryPath
 				continue
 			}
 			if profile.IsEnvFile(f.Rel) {
@@ -276,14 +291,24 @@ func collectSessions(o Options, procs []proc.Process, procsUnknown bool, version
 				fe, err := stageFile(f.Abs, filepath.Join(stage, filepath.FromSlash(ap)), f.Rel, r, pe.AppRunning, pe)
 				if err != nil {
 					pe.Skipped = append(pe.Skipped, archive.Skipped{Path: f.Root + "/" + f.Rel, Reason: err.Error()})
+					lost = lost || f.Abs == s.PrimaryPath
 					continue
 				}
 				fe.Path = ap
-				m.Files = append(m.Files, fe)
+				staged = append(staged, fe)
 				seen[ap] = true
 			}
 			se.Files = append(se.Files, ap)
 		}
+		if lost || len(se.Files) == 0 {
+			for _, fe := range staged {
+				delete(seen, fe.Path)
+			}
+			fmt.Fprintf(o.Log, "WARN %q could not be read and is not in this backup\n", s.Title)
+			continue
+		}
+		own.Counts["sessions"]++
+		m.Files = append(m.Files, staged...)
 		m.Sessions = append(m.Sessions, se)
 	}
 	for _, name := range order {

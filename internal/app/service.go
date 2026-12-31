@@ -105,6 +105,7 @@ type BackupSummary struct {
 	SessionsCount  int               `json:"sessions_count"`
 	RedactedCount  int               `json:"redacted_count"`
 	SkippedCount   int               `json:"skipped_count"`
+	Unreadable     []string          `json:"unreadable,omitempty"` // chosen chats that could not be read and are not in the backup
 	Verified       bool              `json:"verified"`
 	RemoteUploaded string            `json:"remote_uploaded,omitempty"`
 	ElapsedMs      int64             `json:"elapsed_ms"`
@@ -215,7 +216,7 @@ func New(cfgPath string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := config.LoadState(config.StatePath(cfgPath))
+	st, err := config.ReloadState(config.StatePath(cfgPath))
 	if err != nil {
 		return nil, err
 	}
@@ -284,6 +285,22 @@ func (s *Service) UpdateSecrets(remotePass, keyPass, archPass *string) error {
 	s.secrets = sec
 	s.InvalidateRemoteCache()
 	return nil
+}
+
+// updateState changes state.json and this process's copy of it.
+func (s *Service) updateState(change func(*config.State)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state, _ = config.UpdateState(config.StatePath(s.cfgPath), s.state, change)
+}
+
+// reloadState picks up what another SessionBridge process recorded, such as a deleted chat.
+func (s *Service) reloadState() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st, err := config.ReloadState(config.StatePath(s.cfgPath)); err == nil {
+		s.state = st
+	}
 }
 
 // State returns a copy of the runtime State.
@@ -551,13 +568,10 @@ func (s *Service) DeleteLocalArchive(ctx context.Context, req DeleteArchiveReque
 	}
 	_ = removeGraceful(archive.SidecarPath(absPath))
 
-	s.mu.Lock()
-	if s.state.VerifiedArchives != nil {
-		delete(s.state.VerifiedArchives, req.Path)
-		delete(s.state.VerifiedArchives, absPath)
-		_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
-	}
-	s.mu.Unlock()
+	s.updateState(func(st *config.State) {
+		delete(st.VerifiedArchives, req.Path)
+		delete(st.VerifiedArchives, absPath)
+	})
 
 	res := &DeleteArchiveResult{
 		Path:         absPath,
@@ -622,10 +636,7 @@ func (s *Service) VerifyArchive(archPath string, prog progress.Func) (*archive.M
 		})
 		return nil, err
 	}
-	s.mu.Lock()
-	s.state.VerifiedArchives[archPath] = time.Now().UTC()
-	_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
-	s.mu.Unlock()
+	s.updateState(func(st *config.State) { st.VerifiedArchives[archPath] = time.Now().UTC() })
 
 	s.appendHistory(config.HistoryEntry{
 		Kind:      "verify",
@@ -712,6 +723,18 @@ func (s *Service) RunBackup(ctx context.Context, req BackupRequest, prog progres
 		Manifest:      mf,
 	}
 
+	if len(req.Sessions) > 0 {
+		in := map[string]bool{}
+		for _, se := range mf.Sessions {
+			in[se.Key] = true
+		}
+		for _, k := range req.Sessions {
+			if !in[k] {
+				sum.Unreadable = append(sum.Unreadable, k)
+			}
+		}
+	}
+
 	if verify {
 		if _, verr := archive.VerifyWithProgress(out, prog); verr != nil {
 			s.appendHistory(config.HistoryEntry{
@@ -728,10 +751,7 @@ func (s *Service) RunBackup(ctx context.Context, req BackupRequest, prog progres
 			return nil, fmt.Errorf("post-backup verification failed: %w", verr)
 		}
 		sum.Verified = true
-		s.mu.Lock()
-		s.state.VerifiedArchives[out] = time.Now().UTC()
-		_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
-		s.mu.Unlock()
+		s.updateState(func(st *config.State) { st.VerifiedArchives[out] = time.Now().UTC() })
 	}
 
 	if req.Upload {
@@ -755,10 +775,7 @@ func (s *Service) RunBackup(ctx context.Context, req BackupRequest, prog progres
 	}
 
 	sum.ElapsedMs = time.Since(start).Milliseconds()
-	s.mu.Lock()
-	s.state.RecentDests = config.AddRecent(s.state.RecentDests, dest, 10)
-	_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
-	s.mu.Unlock()
+	s.updateState(func(st *config.State) { st.RecentDests = config.AddRecent(st.RecentDests, dest, 10) })
 
 	s.appendHistory(config.HistoryEntry{
 		Kind:      "backup",
@@ -878,12 +895,11 @@ func (s *Service) runRestore(req RestoreRequest, prog progress.Func) (*RestoreSu
 	}
 
 	if !req.DryRun {
-		s.mu.Lock()
-		for _, t := range req.Targets {
-			s.state.RecentTargets = config.AddRecent(s.state.RecentTargets, t, 15)
-		}
-		_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
-		s.mu.Unlock()
+		s.updateState(func(st *config.State) {
+			for _, t := range req.Targets {
+				st.RecentTargets = config.AddRecent(st.RecentTargets, t, 15)
+			}
+		})
 
 		s.appendHistory(config.HistoryEntry{
 			Kind:       "restore",

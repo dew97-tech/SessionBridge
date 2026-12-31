@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -99,6 +100,14 @@ var hostOS = runtime.GOOS
 
 // QuarantinePrefix names the folders that hold replaced files, next to each app's data.
 const QuarantinePrefix = ".sessionbridge-prerestore-"
+
+const stampFormat = "20060102T150405.000000000Z"
+
+func journalPath(dest, ts string) string {
+	return filepath.Join(dest, "restore-"+ts+".journal.json")
+}
+
+func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 
 type move struct{ From, To string }
 
@@ -214,8 +223,14 @@ func Run(o Options) (*Result, error) {
 	}
 
 	// 2. Extract + verify every checksum into staging beside the first root (same volume).
-	ts := o.Now().UTC().Format("20060102T150405Z")
-	staging := filepath.Join(filepath.Dir(plans[0].Dir), ".sessionbridge-restore-"+ts)
+	// Unique even for restores right after each other: undo records and set-aside files are named by it.
+	stamp := o.Now().UTC()
+	ts := stamp.Format(stampFormat)
+	for exists(journalPath(o.SafetyDest, ts)) || exists(filepath.Join(filepath.Dir(plans[0].Dir), QuarantinePrefix+ts)) {
+		stamp = stamp.Add(time.Nanosecond)
+		ts = stamp.Format(stampFormat)
+	}
+	staging := filepath.Join(filepath.Dir(plans[0].Dir), stagingPrefix+ts)
 	defer os.RemoveAll(staging)
 	rootStagings := map[string]string{}
 	defer func() {
@@ -241,7 +256,7 @@ func Run(o Options) (*Result, error) {
 		if filepath.Dir(rp.Dir) != filepath.Dir(plans[0].Dir) {
 			key := rp.Profile + "/" + rp.RootID
 			if _, ok := rootStagings[key]; !ok {
-				rootStagings[key] = filepath.Join(filepath.Dir(rp.Dir), ".sessionbridge-restore-"+ts+"-"+rp.Profile+"-"+rp.RootID)
+				rootStagings[key] = filepath.Join(filepath.Dir(rp.Dir), stagingPrefix+ts+"-"+rp.Profile+"-"+rp.RootID)
 			}
 			rStage = rootStagings[key]
 		}
@@ -365,7 +380,7 @@ func Run(o Options) (*Result, error) {
 	for _, pe := range entries {
 		profNames = append(profNames, pe.Name)
 	}
-	jpath := filepath.Join(o.SafetyDest, "restore-"+ts+".journal.json")
+	jpath := journalPath(o.SafetyDest, ts)
 	jObj := Journal{
 		Timestamp:    o.Now().UTC(),
 		Archive:      o.Archive,
@@ -584,6 +599,8 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 	liveSummaryRows := map[string]map[string]sqlitesnap.Row{} // dir -> convID -> Row
 	liveProjectIDs := map[string]map[string]string{}           // dir -> normalized workspace URI -> projectId
 	cdSubdirs := map[string]string{}                         // dir -> unique org/user subdir
+	absent := map[string]bool{}                              // roots of a linked app that is not on this computer
+	var absentApps []string
 	for _, s := range chosen {
 		rw := sessionRewrite(s, o, cross)
 		rewrites[s.Key] = rw
@@ -607,6 +624,9 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 				return nil, nil, nil, fmt.Errorf("refusing to restore %q: this archive lists %s, which is not a chat file, so it may have been tampered with", s.Title, ap)
 			}
 			key := parts[0] + "/" + parts[1]
+			if absent[key] {
+				continue
+			}
 			i, ok := idx[key]
 			if !ok {
 				p, r, err := rootFor(parts[0], parts[1])
@@ -624,6 +644,11 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 						}
 					}
 					if rp.Dir, err = fallbackDir(recorded, cross); err != nil {
+						if parts[0] != s.Profile { // e.g. the Code-tab entry of a Claude Code chat: the chat works without it
+							absent[key] = true
+							absentApps = append(absentApps, p.Label())
+							continue
+						}
 						return nil, nil, nil, fmt.Errorf("%s: %w", parts[0], err)
 					}
 					rp.Creating = true
@@ -700,6 +725,11 @@ func buildSessionPlan(m *archive.Manifest, entries []archive.ProfileEntry, chose
 	}
 	if len(plans) == 0 {
 		return nil, nil, nil, errors.New("selected sessions contain no files")
+	}
+	for _, app := range absentApps {
+		w := fmt.Sprintf("%s was not found on this computer, so the chats came without their %s entry", app, app)
+		plans[0].Warnings = append(plans[0].Warnings, w)
+		fmt.Fprintln(o.Log, "WARN", w)
 	}
 	return plans, rewrites, projectIDs, nil
 }
@@ -1014,7 +1044,11 @@ func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites m
 			return n, snaps, err
 		}
 		quarantines[q] = true
-		snaps = append(snaps, DBSnapshot{LivePath: db, SnapshotPath: snapPath})
+		var ids []string
+		for _, r := range rows[db] {
+			ids = append(ids, r["conversation_id"].V)
+		}
+		snaps = append(snaps, DBSnapshot{LivePath: db, SnapshotPath: snapPath, Keys: ids})
 		if err := sqlitesnap.UpsertRows(db, "conversation_summaries", rows[db]); err != nil {
 			return n, snaps, err
 		}
@@ -1042,37 +1076,45 @@ func upsertSummaries(plans []RootPlan, chosen []archive.SessionEntry, rewrites m
 				return n, snaps, err
 			}
 			quarantines[q] = true
-			snaps = append(snaps, DBSnapshot{LivePath: cachePath, SnapshotPath: snapPath})
-			perm := os.FileMode(0o600)
-			if st, err := os.Stat(cachePath); err == nil {
-				perm = st.Mode().Perm()
+			ids := slices.Collect(maps.Keys(rwMap))
+			for id := range pidMap {
+				if rwMap[id] == nil {
+					ids = append(ids, id)
+				}
 			}
-			tf, err := os.CreateTemp(dir, "."+name+".*.tmp")
-			if err != nil {
-				return n, snaps, err
-			}
-			tmp := tf.Name()
-			if _, err := tf.Write(out); err != nil {
-				_ = tf.Close()
-				_ = os.Remove(tmp)
-				return n, snaps, err
-			}
-			if err := tf.Chmod(perm); err != nil {
-				_ = tf.Close()
-				_ = os.Remove(tmp)
-				return n, snaps, err
-			}
-			if err := tf.Close(); err != nil {
-				_ = os.Remove(tmp)
-				return n, snaps, err
-			}
-			if err := os.Rename(tmp, cachePath); err != nil {
-				_ = os.Remove(tmp)
+			snaps = append(snaps, DBSnapshot{LivePath: cachePath, SnapshotPath: snapPath, Keys: ids})
+			if err := replaceContents(cachePath, out); err != nil {
 				return n, snaps, err
 			}
 		}
 	}
 	return n, snaps, nil
+}
+
+// replaceContents swaps in new contents for an existing file in one step and keeps its mode.
+func replaceContents(path string, data []byte) error {
+	perm := os.FileMode(0o600)
+	if st, err := os.Stat(path); err == nil {
+		perm = st.Mode().Perm()
+	}
+	tf, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tf.Write(data)
+	if err == nil {
+		err = tf.Chmod(perm)
+	}
+	if cerr := tf.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tf.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tf.Name())
+	}
+	return err
 }
 
 func printPlan(w io.Writer, m *archive.Manifest, plans []RootPlan) {

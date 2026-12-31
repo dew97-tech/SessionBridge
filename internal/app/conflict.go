@@ -25,19 +25,16 @@ func (s *Service) syncConflicts() map[string]config.SyncConflict {
 
 // setSyncConflict records a conflict, or forgets it when c is nil.
 func (s *Service) setSyncConflict(key string, c *config.SyncConflict) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m := maps.Clone(s.state.SyncConflicts)
-	if m == nil {
-		m = map[string]config.SyncConflict{}
-	}
-	if c == nil {
-		delete(m, key)
-	} else {
-		m[key] = *c
-	}
-	s.state.SyncConflicts = m
-	_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
+	s.updateState(func(st *config.State) {
+		if c == nil {
+			delete(st.SyncConflicts, key)
+			return
+		}
+		if st.SyncConflicts == nil {
+			st.SyncConflicts = map[string]config.SyncConflict{}
+		}
+		st.SyncConflicts[key] = *c
+	})
 }
 
 func (s *Service) findConflict(ctx context.Context, key string) (*SyncSessionDiff, *catalog.Session, error) {
@@ -89,11 +86,11 @@ func (s *Service) ResolveConflict(ctx context.Context, key, choice string, prog 
 		}
 		targets := map[string]string{}
 		if d.TargetPath != "" {
-			targets[key] = d.TargetPath
+			targets[d.archiveKey()] = d.TargetPath
 		}
 		if _, err := s.ApplyRestore(RestoreRequest{
-			Archive: arch, Sessions: []string{key}, Targets: targets,
-			Policy: restore.PolicySmart, ConflictChoices: map[string]string{key: "archive"},
+			Archive: arch, Sessions: []string{d.archiveKey()}, Targets: targets,
+			Policy: restore.PolicySmart, ConflictChoices: map[string]string{d.archiveKey(): "archive"},
 		}, prog); err != nil {
 			return err
 		}
@@ -178,7 +175,7 @@ func (s *Service) CompareConflict(ctx context.Context, key string) (*ChatCompari
 	if err != nil {
 		return nil, err
 	}
-	there, okThere, _, err := readArchived(arch, key)
+	there, okThere, _, err := readArchived(arch, d.archiveKey())
 	if err != nil {
 		return nil, err
 	}

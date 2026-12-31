@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"sessionbridge/internal/archive"
+	"sessionbridge/internal/backup"
 	"sessionbridge/internal/catalog"
 	"sessionbridge/internal/config"
 	"sessionbridge/internal/googleauth"
@@ -33,6 +34,7 @@ type SyncPathMapResult struct {
 // SyncSessionDiff describes one session that differs between the local machine and your server.
 type SyncSessionDiff struct {
 	Key           string    `json:"key"`
+	ArchiveKey    string    `json:"archive_key,omitempty"` // its key inside the archive, when that differs
 	Profile       string    `json:"profile"`
 	Title         string    `json:"title"`
 	Project       string    `json:"project"`
@@ -48,6 +50,35 @@ type SyncSessionDiff struct {
 	NeedsMap      bool      `json:"needs_map,omitempty"`
 	Unencrypted   bool      `json:"unencrypted,omitempty"`
 	Conflict      bool      `json:"conflict,omitempty"` // changed on both computers; waits for ResolveConflict
+}
+
+func (d SyncSessionDiff) archiveKey() string {
+	if d.ArchiveKey != "" {
+		return d.ArchiveKey
+	}
+	return d.Key
+}
+
+// localKey is the key a server entry has on this computer. Project memory is named after its
+// project folder, which differs between Windows and Linux; other chats have an id of their own.
+func localKey(se archive.SessionEntry, sourceOS, goos string, pm pathmap.Map, locals []catalog.Session) string {
+	if se.Format != "memory" {
+		return se.Key
+	}
+	key := se.Key
+	if sourceOS != goos {
+		if target, ok := pm.Path(se.ProjectPath, goos); ok {
+			key = se.Profile + ":memory:" + pathmap.ProjectDir(target)
+		}
+	}
+	if goos == "windows" { // C--w-app and c--w-app are the same folder there
+		for _, l := range locals {
+			if strings.EqualFold(l.Key, key) {
+				return l.Key
+			}
+		}
+	}
+	return key
 }
 
 // SyncStatus summarizes how local conversations compare against archives stored on your server.
@@ -104,6 +135,7 @@ type SyncResult struct {
 	PushedArchive   string             `json:"pushed_archive,omitempty"`
 	PushedSessions  int                `json:"pushed_sessions"`
 	SkippedUnmapped []string           `json:"skipped_unmapped,omitempty"`
+	FailedSessions  int                `json:"failed_sessions,omitempty"` // could not be brought in or uploaded; Warnings says why
 	Conflicts       []SyncSessionDiff  `json:"conflicts,omitempty"`
 	Warnings        []string           `json:"warnings,omitempty"`
 	StatusBefore    *SyncStatus        `json:"status_before,omitempty"`
@@ -154,8 +186,61 @@ func MergePathMaps(local, rem pathmap.Map) (merged pathmap.Map, addedFromRemote 
 	return merged, addedFromRemote
 }
 
+func samePlace(a, b pathmap.Pair) (win, lin bool) {
+	return normWinPath(a.Windows) == normWinPath(b.Windows), normLinPath(a.Linux) == normLinPath(b.Linux)
+}
+
+// pathMapMinus returns the pairs of a that b does not have.
+func pathMapMinus(a, b pathmap.Map) pathmap.Map {
+	return slices.DeleteFunc(slices.Clone(a), func(p pathmap.Pair) bool {
+		return slices.ContainsFunc(b, func(q pathmap.Pair) bool {
+			win, lin := samePlace(p, q)
+			return win && lin
+		})
+	})
+}
+
+// pathMapWith returns m with add in it, replacing pairs for the same folders.
+func pathMapWith(m, add pathmap.Map) pathmap.Map {
+	kept := slices.DeleteFunc(slices.Clone(m), func(p pathmap.Pair) bool {
+		return slices.ContainsFunc(add, func(q pathmap.Pair) bool {
+			win, lin := samePlace(p, q)
+			return win || lin
+		})
+	})
+	return append(kept, add...)
+}
+
+// mergeSharedPathMap carries edits and removals made since base in both directions; an edit made
+// here wins over one made there. Without a base nothing tells an edit from a difference, so each
+// side only gains the pairs it has no counterpart for.
+func mergeSharedPathMap(local, rem pathmap.Map, base *config.PathMapBase) (newLocal, newRem pathmap.Map) {
+	if base == nil {
+		newLocal, _ = MergePathMaps(local, rem)
+		newRem, _ = MergePathMaps(rem, local)
+		return newLocal, newRem
+	}
+	local, _ = MergePathMaps(local, nil)
+	rem, _ = MergePathMaps(rem, nil)
+	edited := pathMapMinus(local, base.Local)
+	unchanged := pathMapMinus(pathMapMinus(local, edited), pathMapMinus(base.Remote, rem))
+	newLocal = pathMapWith(pathMapWith(unchanged, pathMapMinus(rem, base.Remote)), edited)
+	newRem = pathMapWith(pathMapMinus(rem, pathMapMinus(base.Local, local)), edited)
+	return newLocal, newRem
+}
+
+// pathMapServer identifies where a shared folder mapping was read. A base from one place says nothing
+// about another: used there, pairs the other place never had would look removed.
+func pathMapServer(r config.RemoteConfig) string {
+	if r.IsDrive() {
+		return "gdrive:" + r.Drive.AccountID + ":" + r.Drive.FolderID
+	}
+	return fmt.Sprintf("%s:%d%s", r.Host, r.Port, r.RemoteDir)
+}
+
 // SyncPathMap merges shared-pathmap.json on your server with local config.json PathMap.
 func (s *Service) SyncPathMap(ctx context.Context) (*SyncPathMapResult, error) {
+	server := pathMapServer(s.Config().Remote) // where c reads and writes, even if settings change meanwhile
 	c, err := s.remoteClient()
 	if err != nil {
 		return nil, err
@@ -164,25 +249,50 @@ func (s *Service) SyncPathMap(ctx context.Context) (*SyncPathMapResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := s.Config()
-	merged, addedLocal := MergePathMaps(cfg.PathMap, rem)
-	if addedLocal > 0 {
-		cfg.PathMap = merged
+	// The file, not this process's copy: auto-sync may have waited at its popup while settings changed.
+	cfg, err := config.Load(s.cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	base := cfg.PathMapBase
+	if rem == nil || (base != nil && base.Server != server) {
+		base = nil
+	}
+	newLocal, newRem := mergeSharedPathMap(cfg.PathMap, rem, base)
+	res := &SyncPathMapResult{
+		Pairs:       newLocal,
+		AddedLocal:  len(pathMapMinus(newLocal, cfg.PathMap)),
+		AddedRemote: len(pathMapMinus(newRem, rem)),
+	}
+	changed := res.AddedLocal > 0 || len(pathMapMinus(cfg.PathMap, newLocal)) > 0
+	if changed {
+		cfg.PathMap = newLocal
+	}
+	var werr error
+	if res.AddedRemote > 0 || stale || len(pathMapMinus(rem, newRem)) > 0 {
+		werr = c.WritePathMap(ctx, newRem)
+	}
+	if werr == nil {
+		next := &config.PathMapBase{Server: server, Local: newLocal, Remote: newRem}
+		if cfg.PathMapBase == nil || !samePathMapBase(*cfg.PathMapBase, *next) {
+			cfg.PathMapBase = next
+			changed = true
+		}
+	}
+	if changed {
 		if err := s.SaveConfig(cfg); err != nil {
 			return nil, err
 		}
 	}
-	_, addedRemote := MergePathMaps(rem, merged)
-	if addedRemote > 0 || stale || (rem == nil && len(merged) > 0) {
-		if err := c.WritePathMap(ctx, merged); err != nil {
-			return nil, err
-		}
+	if werr != nil {
+		return nil, werr
 	}
-	return &SyncPathMapResult{
-		Pairs:       merged,
-		AddedLocal:  addedLocal,
-		AddedRemote: addedRemote,
-	}, nil
+	return res, nil
+}
+
+func samePathMapBase(a, b config.PathMapBase) bool {
+	same := func(x, y pathmap.Map) bool { return len(pathMapMinus(x, y)) == 0 && len(pathMapMinus(y, x)) == 0 }
+	return a.Server == b.Server && same(a.Local, b.Local) && same(a.Remote, b.Remote)
 }
 
 // clockTolerance is how many seconds a computer's clock may be off before sync warns. Sync picks
@@ -210,8 +320,11 @@ func (s *Service) RenameRemoteFolder(ctx context.Context, newDir string) (string
 		return "", err
 	}
 	cfg := s.Config()
-	oldDir := cfg.Remote.RemoteDir
+	oldDir, oldServer := cfg.Remote.RemoteDir, pathMapServer(cfg.Remote)
 	cfg.Remote.RemoteDir = renamed
+	if b := cfg.PathMapBase; b != nil && b.Server == oldServer { // the shared mapping moved along
+		cfg.PathMapBase = &config.PathMapBase{Server: pathMapServer(cfg.Remote), Local: b.Local, Remote: b.Remote}
+	}
 	if err := s.SaveConfig(cfg); err != nil {
 		return "", err
 	}
@@ -227,6 +340,7 @@ func (s *Service) RenameRemoteFolder(ctx context.Context, newDir string) (string
 
 // SyncStatus compares local sessions against the newest copies indexed in your server archives.
 func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
+	s.reloadState()
 	cfg := s.Config()
 	st := &SyncStatus{
 		Configured:   cfg.Remote.Configured() && cfg.Remote.Enabled,
@@ -270,6 +384,11 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		st.LatestBackupAt = &t
 	}
 
+	locals, err := s.ScanSessions(nil)
+	if err != nil {
+		st.Error = err.Error()
+		return st, err
+	}
 	latestRemote := map[string]remoteLatest{}
 	latestUnencrypted := map[string]remoteLatest{}
 	for _, ra := range rems {
@@ -287,9 +406,13 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 			if catalog.ClassifyNoise(se.Profile, se.Title, se.Project, se.ProjectPath, -1, false) != "" {
 				continue
 			}
-			prev, ok := latest[se.Key]
+			if !se.HasChat() {
+				continue // listed by an older version that could not read it
+			}
+			key := localKey(se, ra.Manifest.OS, runtime.GOOS, cfg.PathMap, locals)
+			prev, ok := latest[key]
 			if !ok || se.Updated.After(prev.entry.Updated) {
-				latest[se.Key] = remoteLatest{
+				latest[key] = remoteLatest{
 					entry:      se,
 					archive:    ra.Name,
 					sourceOS:   ra.Manifest.OS,
@@ -299,11 +422,6 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 		}
 	}
 
-	locals, err := s.ScanSessions(nil)
-	if err != nil {
-		st.Error = err.Error()
-		return st, err
-	}
 	var realLocals []catalog.Session
 	for _, l := range locals {
 		if l.NoiseReason != "" {
@@ -357,6 +475,9 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 				NeedsMap:      needsMap,
 				Unencrypted:   unencrypted,
 				Conflict:      conflict,
+			}
+			if rl.entry.Key != key {
+				diff.ArchiveKey = rl.entry.Key
 			}
 			st.RemoteNewer = append(st.RemoteNewer, diff)
 			pullProfs[rl.entry.Profile] = true
@@ -422,6 +543,20 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 	return st, nil
 }
 
+// noteUnreadable reports chats that could not be uploaded. They stay listed as not backed up.
+func (s *Service) noteUnreadable(res *SyncResult, st *SyncStatus, keys []string) {
+	for _, k := range keys {
+		title := k
+		for _, d := range st.LocalNewer {
+			if d.Key == k && d.Title != "" {
+				title = d.Title
+			}
+		}
+		res.FailedSessions++
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%q (%s) could not be read, so it was not uploaded", title, k))
+	}
+}
+
 // RunSync executes Pull Newer -> Smart Merge Restore -> Push Local Snapshot in one action.
 func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Func) (*SyncResult, error) {
 	if !req.Pull && !req.Push {
@@ -465,6 +600,7 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 		return res, nil
 	}
 
+	var firstErr error
 	// Pull newer or missing sessions grouped by source remote archive.
 	if req.Pull && len(st.RemoteNewer) > 0 {
 		byArch := map[string][]string{}
@@ -502,11 +638,11 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 				archOrder = append(archOrder, d.ArchiveName)
 				targetsByArch[d.ArchiveName] = map[string]string{}
 			}
-			byArch[d.ArchiveName] = append(byArch[d.ArchiveName], d.Key)
+			byArch[d.ArchiveName] = append(byArch[d.ArchiveName], d.archiveKey())
 			if explicitTarget != "" {
-				targetsByArch[d.ArchiveName][d.Key] = explicitTarget
+				targetsByArch[d.ArchiveName][d.archiveKey()] = explicitTarget
 			} else if d.TargetPath != "" {
-				targetsByArch[d.ArchiveName][d.Key] = d.TargetPath
+				targetsByArch[d.ArchiveName][d.archiveKey()] = d.TargetPath
 			}
 		}
 		if unencrypted > 0 {
@@ -519,18 +655,27 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 		}
 		for _, archName := range archOrder {
 			keys := byArch[archName]
-			localArch, derr := s.RemoteDownload(ctx, archName, false, prog)
-			if derr != nil {
-				return res, derr
+			var rsum *RestoreSummary
+			localArch, perr := s.RemoteDownload(ctx, archName, false, prog)
+			if perr == nil {
+				rsum, perr = s.ApplyRestore(RestoreRequest{
+					Archive:  localArch,
+					Sessions: keys,
+					Targets:  targetsByArch[archName],
+					Policy:   restore.PolicySmart,
+				}, prog)
 			}
-			rsum, rerr := s.ApplyRestore(RestoreRequest{
-				Archive:  localArch,
-				Sessions: keys,
-				Targets:  targetsByArch[archName],
-				Policy:   restore.PolicySmart,
-			}, prog)
-			if rerr != nil {
-				return res, rerr
+			if perr != nil {
+				if ctx.Err() != nil {
+					return res, perr
+				}
+				// One bad backup must not keep the others, or this computer's own chats, from syncing.
+				if firstErr == nil {
+					firstErr = perr
+				}
+				res.FailedSessions += len(keys)
+				res.Warnings = append(res.Warnings, fmt.Sprintf("could not bring in %d chat(s) from %s: %v", len(keys), archName, perr))
+				continue
 			}
 			kept := map[string]bool{}
 			for _, c := range rsum.Conflicts {
@@ -539,7 +684,7 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 				}
 			}
 			for _, d := range st.RemoteNewer {
-				if kept[d.Key] && d.ArchiveName == archName {
+				if kept[d.archiveKey()] && d.ArchiveName == archName {
 					d.Conflict = true
 					res.Conflicts = append(res.Conflicts, d)
 					s.setSyncConflict(d.Key, &config.SyncConflict{RemoteUpdated: d.RemoteUpdated})
@@ -570,12 +715,23 @@ func (s *Service) RunSync(ctx context.Context, req SyncRequest, prog progress.Fu
 			Verify:   &verify,
 			Upload:   true,
 		}, prog)
-		if berr != nil {
+		switch {
+		case errors.Is(berr, backup.ErrUnreadable):
+			if firstErr == nil {
+				firstErr = berr
+			}
+			s.noteUnreadable(res, st, sessions)
+		case berr != nil:
 			return res, berr
+		default:
+			res.Pushed = true
+			res.PushedArchive = bsum.RemoteUploaded
+			res.PushedSessions = bsum.SessionsCount
+			s.noteUnreadable(res, st, bsum.Unreadable)
 		}
-		res.Pushed = true
-		res.PushedArchive = bsum.RemoteUploaded
-		res.PushedSessions = bsum.SessionsCount
+	}
+	if firstErr != nil && !res.Pushed && res.PulledSessions == 0 {
+		return res, firstErr // nothing worked, so do not report a finished sync
 	}
 
 	res.ElapsedMs = time.Since(start).Milliseconds()

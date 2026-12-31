@@ -329,11 +329,8 @@ func (s *Service) StatusTimeout() time.Duration {
 }
 
 func (s *Service) setDriveReported(problem string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.DriveReported != problem {
-		s.state.DriveReported = problem
-		_ = config.SaveState(config.StatePath(s.cfgPath), s.state)
+	if s.State().DriveReported != problem {
+		s.updateState(func(st *config.State) { st.DriveReported = problem })
 	}
 }
 

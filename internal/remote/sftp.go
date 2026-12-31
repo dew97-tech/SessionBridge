@@ -140,18 +140,51 @@ func (c *Client) dial(ctx context.Context) (*ssh.Client, *sftp.Client, string, e
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("connect to %s: %w", addr, err)
 	}
+	// ssh.ClientConfig.Timeout covers only the TCP connect, so bound the rest of the setup here.
+	conn = &stallConn{Conn: conn}
+	setup, cancel := context.WithTimeout(ctx, setupTimeout)
+	defer cancel()
+	stop := context.AfterFunc(setup, func() { _ = conn.Close() })
+	defer stop()
 	cConn, chans, reqs, err := ssh.NewClientConn(conn, addr, sshCfg)
 	if err != nil {
 		_ = conn.Close()
+		if setup.Err() != nil {
+			err = fmt.Errorf("the server did not answer in time: %w", setup.Err())
+		}
 		return nil, nil, "", fmt.Errorf("SSH handshake with %s failed: %w", addr, err)
 	}
 	sc := ssh.NewClient(cConn, chans, reqs)
 	fc, err := sftp.NewClient(sc)
 	if err != nil {
 		_ = sc.Close()
+		if setup.Err() != nil {
+			err = fmt.Errorf("the server did not answer in time: %w", setup.Err())
+		}
 		return nil, nil, "", fmt.Errorf("SFTP subsystem on %s failed: %w", addr, err)
 	}
 	return sc, fc, hostFP, nil
+}
+
+// setupTimeout bounds the SSH handshake, login and SFTP start; stallTimeout is how long an open
+// connection may stay silent. Both are vars so tests can shorten them.
+var (
+	setupTimeout = 20 * time.Second
+	stallTimeout = 2 * time.Minute
+)
+
+// stallConn gives up on a connection that has gone silent. Every operation waits for the server's
+// answers, so a long transfer keeps extending the limit and only a dead one reaches it.
+type stallConn struct{ net.Conn }
+
+func (c *stallConn) Read(b []byte) (int, error) {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(stallTimeout))
+	return c.Conn.Read(b)
+}
+
+func (c *stallConn) Write(b []byte) (int, error) {
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(stallTimeout))
+	return c.Conn.Write(b)
 }
 
 // TestConnection verifies SSH authentication, host key trust, remote directory creation, and writeability.
@@ -617,7 +650,7 @@ func Prunable(archs []RetainItem, keep int) []string {
 	best := map[string]time.Time{} // newest Updated per session key among survivors
 	survive := func(m *archive.Manifest) {
 		for _, se := range m.Sessions {
-			if se.Updated.After(best[se.Key]) {
+			if se.HasChat() && se.Updated.After(best[se.Key]) {
 				best[se.Key] = se.Updated
 			}
 		}
@@ -629,7 +662,7 @@ func Prunable(archs []RetainItem, keep int) []string {
 		}
 		covered := i >= keep
 		for _, se := range a.Manifest.Sessions {
-			if b, ok := best[se.Key]; covered && (!ok || b.Before(se.Updated)) {
+			if b, ok := best[se.Key]; covered && len(se.Files) > 0 && (!ok || b.Before(se.Updated)) {
 				covered = false
 			}
 		}

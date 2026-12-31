@@ -60,6 +60,26 @@ type SessionEntry struct {
 	SummaryRow  sqlitesnap.Row `json:"summary_row,omitempty"`
 }
 
+// HasChat reports whether the conversation itself is in the archive. Older versions could list a
+// chat they had failed to read; such an entry must never count as a backup of it.
+func (s SessionEntry) HasChat() bool {
+	for _, f := range s.Files {
+		switch s.Format {
+		case "jsonl":
+			if path.Base(f) == s.ID+".jsonl" {
+				return true
+			}
+		case "db", "pb":
+			if strings.HasSuffix(f, "/conversations/"+s.ID+"."+s.Format) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 // ProfileEntry records per-app context at backup time.
 type ProfileEntry struct {
 	Name         string         `json:"name"`

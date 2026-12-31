@@ -1103,6 +1103,9 @@ func (m model) apply(ch chan progress.Event) tea.Cmd {
 				fmt.Fprintf(&b, "  Archive:  %s\n", sum.ArchivePath)
 				fmt.Fprintf(&b, "  Size:     %s compressed (%s raw)\n", human(sum.SizeBytes), human(sum.UnpackedBytes))
 				fmt.Fprintf(&b, "  Contents: %d chats · %d files · %d secrets redacted\n", sum.SessionsCount, sum.FilesCount, sum.RedactedCount)
+				if n := len(sum.Unreadable); n > 0 {
+					fmt.Fprintf(&b, "  Warning:  %d chat(s) could not be read and are not in this backup\n", n)
+				}
 				if sum.Verified {
 					b.WriteString("  Verified: ✔ SHA-256 checksums match\n")
 				}

@@ -74,7 +74,7 @@ func makeArchive(t *testing.T, name string, created time.Time, size int, chats .
 		Files: []archive.FileEntry{{Path: "p/r/secret-plan.txt", Size: sz, SHA256: h, Kind: archive.KindFile, ModTime: created.UTC()}},
 	}
 	for _, c := range chats {
-		m.Sessions = append(m.Sessions, archive.SessionEntry{Key: c, Title: "secret-title", Updated: created.UTC()})
+		m.Sessions = append(m.Sessions, archive.SessionEntry{Key: c, Title: "secret-title", Updated: created.UTC(), Files: []string{"p/r/secret-plan.txt"}})
 	}
 	out := filepath.Join(t.TempDir(), name+archive.Ext)
 	if err := archive.Write(out, stage, m); err != nil {

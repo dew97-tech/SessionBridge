@@ -63,12 +63,12 @@ type DriveConfig struct {
 // RemoteConfig holds non-secret settings for the place that keeps backups: a server or Google Drive.
 type RemoteConfig struct {
 	Enabled   bool   `json:"enabled"`
-	Provider  string `json:"provider"`  // default "HOSTTIER"
-	Protocol  string `json:"protocol"`  // "sftp" or "gdrive"
+	Provider  string `json:"provider"` // default "HOSTTIER"
+	Protocol  string `json:"protocol"` // "sftp" or "gdrive"
 	Host      string `json:"host"`
-	Port      int    `json:"port"`      // default 22
+	Port      int    `json:"port"` // default 22
 	User      string `json:"user"`
-	Auth      string `json:"auth"`      // "password" or "key"
+	Auth      string `json:"auth"` // "password" or "key"
 	KeyPath   string `json:"key_path,omitempty"`
 	RemoteDir string `json:"remote_dir"` // e.g. "/backups/sessionbridge"
 	Encrypt   bool   `json:"encrypt,omitempty"`
@@ -118,8 +118,18 @@ type Config struct {
 	OnConflict string            `json:"on_conflict,omitempty"`
 	Overrides  map[string]string `json:"overrides"`
 	PathMap    pathmap.Map       `json:"pathmap"`
-	Presets    map[string]Preset `json:"presets,omitempty"`
-	Remote     RemoteConfig      `json:"remote,omitempty"`
+	// PathMapBase is what the last sync saw. It lives next to PathMap so the two always match.
+	PathMapBase *PathMapBase      `json:"pathmap_base,omitempty"`
+	Presets     map[string]Preset `json:"presets,omitempty"`
+	Remote      RemoteConfig      `json:"remote,omitempty"`
+}
+
+// PathMapBase remembers both sides of the last folder-mapping sync, so the next one can tell an
+// edit or a removal from a pair the other side never had.
+type PathMapBase struct {
+	Server string      `json:"server"` // where Remote was read; another server starts over
+	Local  pathmap.Map `json:"local"`
+	Remote pathmap.Map `json:"remote"`
 }
 
 // ShouldAutoVerify returns whether post-backup verification is enabled (defaults to true).
@@ -228,7 +238,9 @@ func StatePath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPat
 func HistoryPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "history.jsonl") }
 
 // KnownHostsPath returns known_hosts next to cfgPath.
-func KnownHostsPath(cfgPath string) string { return filepath.Join(filepath.Dir(cfgPath), "known_hosts") }
+func KnownHostsPath(cfgPath string) string {
+	return filepath.Join(filepath.Dir(cfgPath), "known_hosts")
+}
 
 // DefaultConfig returns a Config initialized with sensible defaults.
 func DefaultConfig() Config {
@@ -375,6 +387,49 @@ func SaveState(path string, s State) error {
 		return err
 	}
 	return writeAtomic(path, append(b, '\n'), 0o600)
+}
+
+// UpdateState applies change to state.json as it is now, not as this process last read it, so the
+// desktop app, the terminal and auto-sync do not erase each other's records. cur is used only when
+// the file cannot be read.
+func UpdateState(path string, cur State, change func(*State)) (State, error) {
+	if path == "" {
+		change(&cur)
+		return cur, nil
+	}
+	defer lockState(path)()
+	st, err := LoadState(path)
+	if err != nil {
+		st = cur
+	}
+	change(&st)
+	return st, SaveState(path, st)
+}
+
+// ReloadState reads state.json without crossing another process's update.
+func ReloadState(path string) (State, error) {
+	defer lockState(path)()
+	return LoadState(path)
+}
+
+// lockState waits briefly for other SessionBridge processes and returns the unlock. The operating
+// system holds the lock, so it ends with the process. An update takes milliseconds, so rather than
+// fail the caller it goes on without the lock when that does not work out.
+func lockState(path string) func() {
+	if path == "" {
+		return func() {}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return func() {}
+	}
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(path), "state.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	for end := time.Now().Add(3 * time.Second); !tryLockFile(f) && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	return func() { _ = f.Close() } // closing releases it; the file stays
 }
 
 // AddRecent pushes p to the front of a capped list (max 10) without duplicates.

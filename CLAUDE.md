@@ -40,7 +40,12 @@ Pure Go, no C compiler (`modernc.org/sqlite`), so both binaries build from Windo
 - **Clock:** `TestConnection` compares this computer's clock with the server's through a probe file. Sync warns beyond 2 minutes (`clockTolerance`).
 - **Conflict policies (`internal/restore/conflict.go`):** `smart` (default: SHA-256 identical skip + semantic UTC timestamp + turn/step-count guardrail), `keep-newer`, `keep-richer`, `skip-existing`, `prefer-archive`.
 - A kept Antigravity conversation also keeps its live row in `conversation_summaries.db`. Rows are upserted in one transaction per DB, and `DBSnapshots` are restored in reverse if a later DB or swap fails.
-- **Rollback (`internal/restore/rollback.go`):** `restore-<ts>.journal.json` tracks moves, newly added files, and `db_snapshots` for `sessionbridge rollback`.
+- **Rollback (`internal/restore/rollback.go`):** `restore-<ts>.journal.json` tracks moves, newly added files, and `db_snapshots` for `sessionbridge rollback`. `db_snapshots.keys` lists the conversations the restore changed; undo puts back only those index entries, never the whole file. A finished undo renames the journal to `.undone`, so it runs once.
+- **Unreadable chats:** a chat whose conversation file cannot be staged is left out of the archive and reported (`BackupSummary.Unreadable`). `SessionEntry.HasChat` makes sync and retention ignore entries without a conversation, which older versions wrote.
+- **Partial sync failures:** `RunSync` goes on past a failed archive and counts `failed_sessions`; it returns an error only when nothing was synced. A Claude Code chat restores without its Claude Desktop entry when that app is not on this computer.
+- **`state.json`:** change it only through `Service.updateState` (`config.UpdateState`), which re-reads the file under an operating-system lock on `state.lock` (never deleted). Other SessionBridge processes write it too.
+- **Shared folder mapping:** `config.json` `pathmap_base` holds both sides as of the last sync, so `mergeSharedPathMap` can carry edits and removals. Without a base for that place (server or Drive folder, `pathMapServer`) it only adds.
+- **Project memory** keys contain the project folder name; `localKey` translates them between systems when comparing with the server.
 - Running apps are checked before planning (`Preflight`) and again right before the swap.
 - **Secrets (`secrets.json`, `0600`):** holds `remote_password`, `remote_key_passphrase`, and `archive_passphrase` for HostTier VPC SFTP sync (`internal/remote`). Never archived and never returned in plaintext over the GUI API.
 - **Storage:** `internal/app` talks to `remote.Store` only: `remote.Client` (SFTP) or `gdrive.Client`. Ask `RemoteConfig.Configured()`, `Encrypts()` and `Place()`, never `Host != ""`.

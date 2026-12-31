@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"sessionbridge/internal/archive"
+	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/proc"
 	"sessionbridge/internal/profile"
 	"sessionbridge/internal/progress"
@@ -20,8 +21,9 @@ import (
 
 // DBSnapshot records a pre-restore backup of a mutated SQLite index database.
 type DBSnapshot struct {
-	LivePath     string `json:"live_path"`
-	SnapshotPath string `json:"snapshot_path"`
+	LivePath     string   `json:"live_path"`
+	SnapshotPath string   `json:"snapshot_path"`
+	Keys         []string `json:"keys,omitempty"` // the conversations the restore changed; undo touches only these
 }
 
 // Journal is the structured record written to restore-<ts>.journal.json.
@@ -111,6 +113,9 @@ func Rollback(journalPath string, yes bool, procs proc.Lister, prog progress.Fun
 		log = io.Discard
 	}
 	b, err := os.ReadFile(journalPath)
+	if errors.Is(err, os.ErrNotExist) && exists(journalPath+undoneExt) {
+		return nil, errors.New("this was already undone")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read journal %s: %w", journalPath, err)
 	}
@@ -161,22 +166,23 @@ func Rollback(journalPath string, yes bool, procs proc.Lister, prog progress.Fun
 		return res, undelete(journalPath, j, res)
 	}
 
-	ts := time.Now().UTC().Format("20060102T150405Z")
+	ts := time.Now().UTC().Format(stampFormat)
 	undoneRoot := filepath.Join(filepath.Dir(journalPath), ".sessionbridge-undone-"+ts)
 	progress.Emit(prog, progress.Event{Stage: "Rollback", Label: "Restoring database snapshots"})
 
-	// 1. Restore pre-restore DB snapshots first.
+	// 1. Put the index entries of the restored chats back first. Entries of other chats stay.
 	for _, ds := range j.DBSnapshots {
 		if _, err := os.Stat(ds.SnapshotPath); err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("missing DB snapshot %s", ds.SnapshotPath))
 			continue
 		}
-		if err := restoreDBSnapshot(ds.LivePath, ds.SnapshotPath); err != nil {
+		if err := undoIndex(ds, j); err != nil {
 			return res, fmt.Errorf("restore DB %s: %w", ds.LivePath, err)
 		}
 	}
 
 	// 2. Move newly added files aside to undone folder (never delete).
+	retry := false
 	addedSet := map[string]bool{}
 	for i, p := range j.Added {
 		addedSet[p] = true
@@ -189,12 +195,19 @@ func Rollback(journalPath string, yes bool, procs proc.Lister, prog progress.Fun
 		res.UndoneDir = undoneRoot
 		dst := filepath.Join(undoneRoot, fmt.Sprintf("%04d-%s", i, filepath.Base(p)))
 		if err := moveFile(p, dst); err != nil {
+			retry = true
 			res.Warnings = append(res.Warnings, fmt.Sprintf("could not move added file %s: %v", p, err))
 		}
 	}
 
 	// 3. Reverse recorded moves in reverse order.
 	total := len(j.Moves)
+	original := map[string]string{} // live path -> where the file it replaced was set aside
+	for _, mv := range j.Moves {
+		if !strings.Contains(mv.From, stagingPrefix) {
+			original[mv.From] = mv.To
+		}
+	}
 	for i := total - 1; i >= 0; i-- {
 		mv := j.Moves[i]
 		progress.Emit(prog, progress.Event{
@@ -207,13 +220,23 @@ func Rollback(journalPath string, yes bool, procs proc.Lister, prog progress.Fun
 		if _, err := os.Lstat(mv.To); err != nil {
 			continue
 		}
-		if strings.Contains(mv.From, ".sessionbridge-restore-") {
+		if strings.Contains(mv.From, stagingPrefix) {
 			if addedSet[mv.To] {
 				continue // already moved aside above
 			}
-			if err := os.MkdirAll(undoneRoot, 0o700); err == nil {
-				res.UndoneDir = undoneRoot
-				_ = moveFile(mv.To, filepath.Join(undoneRoot, filepath.Base(mv.To)))
+			// Without the replaced file there is nothing to put back, so the live file stays: it is
+			// either the original already (undone before) or the only copy left.
+			if orig, ok := original[mv.To]; ok && !exists(orig) {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("the earlier copy of %s is no longer set aside, so the current one was kept", filepath.Base(mv.To)))
+				continue
+			}
+			if err := os.MkdirAll(undoneRoot, 0o700); err != nil {
+				return res, err
+			}
+			res.UndoneDir = undoneRoot
+			// Numbered on from the added files: different chats have files of the same name.
+			if err := moveFile(mv.To, filepath.Join(undoneRoot, fmt.Sprintf("%04d-%s", len(j.Added)+i, filepath.Base(mv.To)))); err != nil {
+				return res, fmt.Errorf("set aside %s: %w", mv.To, err)
 			}
 			continue
 		}
@@ -221,8 +244,76 @@ func Rollback(journalPath string, yes bool, procs proc.Lister, prog progress.Fun
 			return res, fmt.Errorf("undo move %s -> %s: %w", mv.To, mv.From, err)
 		}
 	}
+	if !retry {
+		_ = os.Rename(journalPath, journalPath+undoneExt) // it can only be undone once
+	}
 	fmt.Fprintf(log, "rolled back restore from %s\n", journalPath)
 	return res, nil
+}
+
+const (
+	undoneExt     = ".undone"
+	stagingPrefix = ".sessionbridge-restore-"
+)
+
+// undoIndex puts back what the restore changed in one index file, chat by chat, so chats started
+// since then keep their entries.
+func undoIndex(ds DBSnapshot, j Journal) error {
+	keys := ds.Keys
+	if len(keys) == 0 { // journal written before keys were recorded
+		keys = movedConversations(ds.LivePath, j)
+	}
+	if strings.HasSuffix(ds.LivePath, ".pb") {
+		live, err := os.ReadFile(ds.LivePath)
+		if errors.Is(err, os.ErrNotExist) {
+			return restoreDBSnapshot(ds.LivePath, ds.SnapshotPath)
+		}
+		if err != nil {
+			return err
+		}
+		snap, err := os.ReadFile(ds.SnapshotPath)
+		if err != nil {
+			return err
+		}
+		out, ok := pathmap.ProtobufPutBack(live, snap, keys)
+		if !ok {
+			return errors.New("its format was not recognized")
+		}
+		return replaceContents(ds.LivePath, out)
+	}
+	if !sqlitesnap.IsSQLite(ds.LivePath) {
+		return restoreDBSnapshot(ds.LivePath, ds.SnapshotPath)
+	}
+	const table, col = "conversation_summaries", "conversation_id"
+	before, err := sqlitesnap.ReadRows(ds.SnapshotPath, table, col)
+	if err != nil {
+		return err
+	}
+	var rows []sqlitesnap.Row
+	for _, k := range keys {
+		if r, ok := before[k]; ok {
+			rows = append(rows, r)
+		} else if _, err := sqlitesnap.DeleteRow(ds.LivePath, table, col, k); err != nil {
+			return err
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return sqlitesnap.UpsertRows(ds.LivePath, table, rows)
+}
+
+// movedConversations lists the conversations next to an index file that the restore put in place.
+func movedConversations(indexPath string, j Journal) []string {
+	dir := filepath.Join(filepath.Dir(indexPath), "conversations")
+	var out []string
+	for _, mv := range j.Moves {
+		ext := filepath.Ext(mv.To)
+		if filepath.Dir(mv.To) == dir && (ext == ".db" || ext == ".pb") {
+			out = append(out, strings.TrimSuffix(filepath.Base(mv.To), ext))
+		}
+	}
+	return out
 }
 
 func restoreDBSnapshot(liveDB, snapDB string) error {

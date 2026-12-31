@@ -353,9 +353,16 @@ func (s *server) startJob(kind string, fn func(prog progress.Func) (any, error))
 	broadcast := func(snap jobSnapshot) {
 		s.mu.Lock()
 		for ch := range js.subs {
+			// A slow reader skips old progress, never the latest message: the last one says "done".
+			// Only this function sends, under s.mu, so there is room after taking one out.
 			select {
 			case ch <- snap:
 			default:
+				select {
+				case <-ch:
+				default:
+				}
+				ch <- snap
 			}
 		}
 		s.mu.Unlock()

@@ -361,7 +361,7 @@ func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
 	m := func(keys ...string) *archive.Manifest {
 		var ss []archive.SessionEntry
 		for _, k := range keys {
-			ss = append(ss, archive.SessionEntry{Key: k, Updated: t0})
+			ss = append(ss, archive.SessionEntry{Key: k, Updated: t0, Files: []string{k}})
 		}
 		return &archive.Manifest{Sessions: ss}
 	}
@@ -374,6 +374,33 @@ func TestPrunableKeepsSessionsOnlyInOldArchives(t *testing.T) {
 	}, 1)
 	if strings.Join(got, ",") != "dup,win-old" {
 		t.Fatalf("Prunable = %v", got)
+	}
+}
+
+// A chat an older version failed to read never covers another copy; what was saved of it stays
+// until a complete copy exists.
+func TestPrunableIgnoresUnreadChats(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	item := func(name string, age int, files ...string) RetainItem {
+		at := t0.Add(-time.Duration(age) * time.Hour)
+		return RetainItem{Name: name, Time: at, Manifest: &archive.Manifest{Sessions: []archive.SessionEntry{
+			{Key: "antigravity:c", ID: "c", Format: "db", Updated: at, Files: files}}}}
+	}
+	chat, notes := "antigravity/data/conversations/c.db", "antigravity/data/brain/c/task.md"
+	for _, tc := range []struct {
+		name  string
+		archs []RetainItem
+		want  string
+	}{
+		{"empty entry covers nothing", []RetainItem{item("empty", 0), item("good", 1, chat)}, ""},
+		{"empty entry is worthless", []RetainItem{item("good", 0, chat), item("empty", 1)}, "empty"},
+		{"notes alone cover nothing", []RetainItem{item("notes", 0, notes), item("good", 1, chat)}, ""},
+		{"only copy of the notes stays", []RetainItem{item("empty", 0), item("notes", 1, notes)}, ""},
+		{"complete copy replaces the notes", []RetainItem{item("good", 0, chat, notes), item("notes", 1, notes)}, "notes"},
+	} {
+		if got := strings.Join(Prunable(tc.archs, 1), ","); got != tc.want {
+			t.Errorf("%s: deleted %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -282,6 +283,20 @@ func TestAntigravityRelocateRewritesProtobufMetadata(t *testing.T) {
 	}
 	if bytes.Count(gotCache, []byte("target-proj-id-1111")) != 1 || bytes.Count(gotCache, []byte("source-proj-id-9999")) != 1 {
 		t.Errorf("agyhub_summaries_proto.pb projectId not updated selectively")
+	}
+
+	// Undo puts back the restored chat's entry and leaves one written since then alone.
+	later := pbBytes(1, bytes.Join([][]byte{pbStr(1, "later"), pbBytes(2, rawSummary)}, nil))
+	write(t, cachePath, string(gotCache)+string(later))
+	js, err := ListJournals(filepath.Join(e.dest, "pre"))
+	if err != nil || len(js) != 1 {
+		t.Fatalf("%d journals, %v", len(js), err)
+	}
+	if _, err := Rollback(js[0].Path, true, noProcs, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(cachePath); !bytes.Equal(got, append(slices.Clone(cacheData), later...)) {
+		t.Error("undo did not put the .pb index back entry by entry")
 	}
 }
 
