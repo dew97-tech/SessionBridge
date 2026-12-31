@@ -14,6 +14,7 @@ import (
 	"sessionbridge/internal/archive"
 	"sessionbridge/internal/catalog"
 	"sessionbridge/internal/config"
+	"sessionbridge/internal/googleauth"
 	"sessionbridge/internal/pathmap"
 	"sessionbridge/internal/profile"
 	"sessionbridge/internal/progress"
@@ -72,6 +73,14 @@ type SyncStatus struct {
 	PathMapPairs   int               `json:"pathmap_pairs"`
 	ClockAhead     int64             `json:"clock_ahead,omitempty"` // seconds, set only when far enough off to matter
 	Error          string            `json:"error,omitempty"`
+	Problem        *FriendlyErr      `json:"problem,omitempty"`       // Error in plain words
+	NeedsSignIn    bool              `json:"needs_sign_in,omitempty"` // Google Drive has to be connected again
+}
+
+func (st *SyncStatus) fail(err error) {
+	st.Error = err.Error()
+	fe := FriendlyError(err)
+	st.Problem, st.NeedsSignIn = &fe, errors.Is(err, googleauth.ErrReconnect)
 }
 
 // SyncRequest configures a one-action Pull -> Merge -> Push sync run.
@@ -233,7 +242,7 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 	tr, err := s.RemoteTest(ctx)
 	if err != nil {
 		st.FolderLive = false
-		st.Error = err.Error()
+		st.fail(err)
 		return st, err
 	}
 	st.FolderLive = true
@@ -248,7 +257,7 @@ func (s *Service) SyncStatus(ctx context.Context) (*SyncStatus, error) {
 
 	rems, err := s.RemoteList(ctx)
 	if err != nil {
-		st.Error = err.Error()
+		st.fail(err)
 		return st, err
 	}
 	st.RemoteArchives = len(rems)

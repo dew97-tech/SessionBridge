@@ -120,6 +120,12 @@ func FriendlyError(err error) FriendlyErr {
 			Hint:    "Use at least 12 characters, and the same passphrase on every computer.",
 			Detail:  raw,
 		}
+	case strings.Contains(low, "reach google's sign-in service"), strings.Contains(low, "googleapis.com"):
+		return FriendlyErr{
+			Summary: "Can’t reach Google Drive.",
+			Hint:    "Check your internet connection and try again.",
+			Detail:  raw,
+		}
 	case strings.Contains(low, "permission denied"):
 		return FriendlyErr{
 			Summary: "SessionBridge may not open a folder it needs.",

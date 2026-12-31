@@ -17,10 +17,14 @@ func (s *server) handleDriveStatus(w http.ResponseWriter, r *http.Request) {
 // a profile of its own, without the user's Google sign-in and password manager.
 func (s *server) handleDriveConnect(w http.ResponseWriter, r *http.Request) {
 	id := s.startJob("drive-connect", func(prog progress.Func) (any, error) {
-		return s.svc.ConnectDrive(context.Background(), func(page string) {
+		_, err := s.svc.ConnectDrive(context.Background(), func(page string) {
 			progress.Emit(prog, progress.Event{Stage: "SignIn", Label: page})
-			_ = s.openPage(page) // the page also offers the link
+			_ = s.openPage(page) // the window also offers the link
 		})
+		if err != nil {
+			return nil, err
+		}
+		return s.storage(map[string]any{}), nil
 	})
 	writeJSON(w, http.StatusAccepted, map[string]string{"job_id": id})
 }
@@ -71,7 +75,7 @@ func (s *server) handleDriveUse(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	s.writeStorage(w, map[string]any{"chosen": info})
+	writeJSON(w, http.StatusOK, s.storage(map[string]any{"chosen": info}))
 }
 
 func (s *server) handleDriveDisconnect(w http.ResponseWriter, r *http.Request) {
@@ -88,13 +92,13 @@ func (s *server) handleDriveDisconnect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	s.writeStorage(w, map[string]any{})
+	writeJSON(w, http.StatusOK, s.storage(map[string]any{}))
 }
 
-// writeStorage adds everything the page needs after the place for backups changed.
-func (s *server) writeStorage(w http.ResponseWriter, out map[string]any) {
+// storage adds everything the page needs after the place for backups changed.
+func (s *server) storage(out map[string]any) map[string]any {
 	out["config"], out["secrets"], out["drive"] = s.svc.Config(), s.svc.SecretFlags(), s.svc.DriveStatus()
-	writeJSON(w, http.StatusOK, out)
+	return out
 }
 
 func (s *server) handleNewPassphrase(w http.ResponseWriter, r *http.Request) {

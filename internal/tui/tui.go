@@ -265,7 +265,7 @@ func (m model) loadArchives() tea.Cmd {
 	return func() tea.Msg {
 		var out []archiveInfo
 		if m.remoteArchives && m.svc != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), m.svc.StatusTimeout())
 			defer cancel()
 			list, err := m.svc.RemoteList(ctx)
 			if err != nil {
@@ -820,7 +820,7 @@ func (m model) keyArchives(s string) (tea.Model, tea.Cmd) {
 					m.status = "this backup is not encrypted, but encryption is on; press Enter again only if you made it yourself"
 					return m, nil
 				}
-				m.phase, m.text, m.started = phWorking, "downloading from your server…", time.Now()
+				m.phase, m.text, m.started = phWorking, "downloading from "+m.place()+"…", time.Now()
 				ch := make(chan progress.Event, 32)
 				m.progCh = ch
 				return m, tea.Batch(tick(), waitProg(ch), func() tea.Msg {
@@ -955,7 +955,7 @@ func (m model) confirmBackup() (tea.Model, tea.Cmd) {
 		var b strings.Builder
 		fmt.Fprintf(&b, "Back up whole app profiles to\n  %s\n", m.cfg.Dest)
 		if m.uploadAfter {
-			b.WriteString("Then verify and upload to your server.\n")
+			b.WriteString("Then verify and upload to " + m.place() + ".\n")
 		}
 		b.WriteString("\nSecrets are never written to archives. Proceed? [y/n]")
 		m.text, m.phase, m.boxOffset = b.String(), phConfirm, 0
@@ -969,7 +969,7 @@ func (m model) confirmBackup() (tea.Model, tea.Cmd) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Back up %s (%s) to\n  %s\n", chats(len(keys)), human(size), m.cfg.Dest)
 	if m.uploadAfter {
-		b.WriteString("Then verify and upload to your server.\n")
+		b.WriteString("Then verify and upload to " + m.place() + ".\n")
 	}
 	if len(m.running) > 0 {
 		b.WriteString("\nRunning apps (their databases are snapshotted live, which is safe):\n")
@@ -1107,7 +1107,7 @@ func (m model) apply(ch chan progress.Event) tea.Cmd {
 					b.WriteString("  Verified: ✔ SHA-256 checksums match\n")
 				}
 				if sum.RemoteUploaded != "" {
-					fmt.Fprintf(&b, "  Server:   ✔ Uploaded to %s\n", sum.RemoteUploaded)
+					fmt.Fprintf(&b, "  Copy:     ✔ Uploaded to %s\n", sum.RemoteUploaded)
 				}
 				b.WriteString("\nPress any key.")
 				return doneMsg{text: b.String(), next: phResult}
@@ -1334,7 +1334,7 @@ func (m model) warnLine() string {
 			}
 			parts = append(parts, stDim.Render(fmt.Sprintf("backup: %s (%s, %s)", filepath.Base(m.archive.path), dir, m.archive.m.CreatedUTC.Local().Format("2006-01-02 15:04"))))
 		} else if m.remoteArchives {
-			parts = append(parts, stDim.Render("from: your server"))
+			parts = append(parts, stDim.Render("from: "+m.place()))
 		} else {
 			parts = append(parts, stDim.Render("from: this computer"))
 		}
@@ -1403,9 +1403,9 @@ func (m model) renderLine(t *Tree, l Line, cur bool) string {
 func (m model) viewArchives() string {
 	if len(m.archives) == 0 {
 		if m.remoteArchives {
-			return emptyArt("no backups on your server", "press L for this computer, or tab then u to back up & upload")
+			return emptyArt("no backups in "+m.place(), "press L for this computer, or tab then u to back up & upload")
 		}
-		return emptyArt("no backups yet in "+m.cfg.Dest, "press R for your server, or tab to back up")
+		return emptyArt("no backups yet in "+m.cfg.Dest, "press R for "+m.place()+", or tab to back up")
 	}
 	var b strings.Builder
 	h := m.listHeight()
@@ -1493,7 +1493,7 @@ func (m model) footer() string {
 	case tabHistory:
 		help = "↑/↓ move · u rollback · x clean >7d · r refresh · g GUI · tab next · q quit"
 	case tabSettings:
-		help = "t test your server · d change dest · r refresh · g GUI · tab next · q quit"
+		help = "t test connection · d change dest · r refresh · g GUI · tab next · q quit"
 	}
 	return status + "\n" + helpChips(help)
 }
